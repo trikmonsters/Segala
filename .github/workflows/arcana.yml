@@ -61,12 +61,23 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > remotion.config.ts
-          import { Config } from '@remotion/cli/config';
-
-          Config.setVideoImageFormat('png');
-          Config.setOverwriteOutput(true);
-          Config.setChromiumOpenGlRenderer('swangle');
+          cat << 'EOF' > tsconfig.json
+          {
+            "compilerOptions": {
+              "target": "ES2020",
+              "module": "ESNext",
+              "moduleResolution": "bundler",
+              "jsx": "react-jsx",
+              "allowJs": true,
+              "resolveJsonModule": true,
+              "esModuleInterop": true,
+              "strict": false,
+              "noEmit": true,
+              "skipLibCheck": true,
+              "forceConsistentCasingInFileNames": true
+            },
+            "include": ["src", "remotion.config.ts"]
+          }
           EOF
 
           cat << 'EOF' > src/config/tune.json
