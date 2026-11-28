@@ -1,0 +1,413 @@
+name: Voice Clone TTS + Auto Subtitle (2-3 Words SRT & MP3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Teks narasi yang mau diucapkan"
+        required: true
+        type: string
+        default: "Good morning, and welcome to today's session. Over the next few minutes, we will walk through the main ideas together, step by step, so nothing feels rushed or confusing."
+      language:
+        description: "Bahasa"
+        required: true
+        type: choice
+        default: "Auto"
+        options:
+          - "Auto"
+          - "English"
+          - "Chinese"
+          - "French"
+          - "German"
+          - "Spanish"
+      ref_audio_path:
+        description: "Path file suara referensi di repo (commit dulu filenya sebelum run)"
+        required: true
+        type: string
+        default: "MyVoice.wav"
+      model_size:
+        description: "Ukuran model TTS (0.6B lebih cepat di CPU, 1.7B lebih natural)"
+        required: true
+        type: choice
+        default: "0.6B"
+        options:
+          - "0.6B"
+          - "1.7B"
+
+jobs:
+  tts-and-subtitle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      QUANT: "BF16" # Bisa diubah ke Q8_0 jika ingin lebih cepat di CPU
+      OMP_NUM_THREADS: 4
+      MKL_NUM_THREADS: 4
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      NEMO_CACHE_DIR: ${{ github.workspace }}/.cache/nemo
+      TOKENIZERS_PARALLELISM: "false"
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Cek file referensi ada
+        env:
+          REF_AUDIO_PATH: ${{ inputs.ref_audio_path }}
+        run: |
+          if [ ! -f "$REF_AUDIO_PATH" ]; then
+            echo "::error::File referensi '$REF_AUDIO_PATH' tidak ditemukan di repo. Commit dulu file suaranya sebelum run."
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip & model weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/faster-qwen3-tts
+            ${{ github.workspace }}/.cache/huggingface
+            ${{ github.workspace }}/.cache/nemo
+          key: tts-nfa-${{ inputs.model_size }}-${{ inputs.language }}-${{ runner.os }}
+          restore-keys: |
+            tts-nfa-${{ inputs.model_size }}-
+            tts-nfa-
+
+      - name: Install system & build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build patchelf ffmpeg libsndfile1
+
+      # ---------- STAGE 1: VOICE CLONE TTS (Qwen3-TTS) ----------
+
+      - name: Clone qwentts-cpp-python & sinkronkan versi qwentts.cpp
+        run: |
+          git clone --depth 1 --recurse-submodules https://github.com/andimarafioti/qwentts-cpp-python.git /tmp/qwentts-cpp-python
+          git clone https://github.com/ServeurpersoCom/qwentts.cpp.git /tmp/qwentts.cpp
+
+          PINNED_SHA=$(python3 - <<'PY'
+          import pathlib, re, subprocess
+
+          root = pathlib.Path("/tmp/qwentts-cpp-python")
+          files = [
+              root / "scripts" / "build_native.py",
+              root / "pyproject.toml",
+              *sorted((root / ".github" / "workflows").glob("*.y*ml")),
+              root / "README.md",
+          ]
+          seen = set()
+          for p in files:
+              if not p.exists():
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for sha in re.findall(r"\b[0-9a-f]{40}\b", text):
+                  if sha in seen:
+                      continue
+                  seen.add(sha)
+                  chk = subprocess.run(
+                      ["git", "-C", "/tmp/qwentts.cpp", "cat-file", "-e", f"{sha}^{{commit}}"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  if chk.returncode == 0:
+                      print(sha)
+                      raise SystemExit(0)
+          PY
+          )
+
+          cd /tmp/qwentts.cpp
+          if [ -n "$PINNED_SHA" ]; then
+            echo "Checkout qwentts.cpp commit: $PINNED_SHA"
+            git checkout "$PINNED_SHA"
+          else
+            echo "Memakai qwentts.cpp terbaru ($(git rev-parse --short HEAD))"
+          fi
+          git submodule update --init --recursive
+
+      - name: Build & install TTS environment (venv terpisah)
+        run: |
+          python3 -m venv .venv-tts
+          .venv-tts/bin/pip install -q --upgrade pip
+
+          cd /tmp/qwentts-cpp-python
+          "${{ github.workspace }}/.venv-tts/bin/python" scripts/build_native.py \
+            --source /tmp/qwentts.cpp \
+            --backend cpu \
+            --clean \
+            --cmake-arg=-GNinja \
+            --cmake-arg=-DGGML_NATIVE=ON \
+            --cmake-arg=-DGGML_CPU_ALL_VARIANTS=OFF \
+            --cmake-arg=-DGGML_AMX_TILE=OFF \
+            --cmake-arg=-DGGML_AMX_INT8=OFF \
+            --cmake-arg=-DGGML_AMX_BF16=OFF
+
+          cd "${{ github.workspace }}"
+          .venv-tts/bin/pip install -q /tmp/qwentts-cpp-python
+          .venv-tts/bin/pip install -q "faster-qwen3-tts[ggml]"
+          .venv-tts/bin/pip install -q --force-reinstall --no-deps /tmp/qwentts-cpp-python
+
+      - name: Generate Voice Clone TTS
+        env:
+          TEXT: ${{ inputs.text }}
+          LANGUAGE: ${{ inputs.language }}
+          REF_AUDIO: ${{ inputs.ref_audio_path }}
+          MODEL_SIZE: ${{ inputs.model_size }}
+        run: |
+          mkdir -p work outputs
+          .venv-tts/bin/python - <<'PY'
+          import os
+          import pathlib
+          import numpy as np
+          import soundfile as sf
+          from faster_qwen3_tts import FasterQwen3TTS
+
+          text = os.environ["TEXT"].strip()
+          language = os.environ["LANGUAGE"]
+          ref_audio = os.environ["REF_AUDIO"]
+          model_size = os.environ["MODEL_SIZE"]
+          quant = os.environ["QUANT"]
+
+          # Jika ada file .txt dengan nama sama di samping audio referensi (mis. MyVoice.txt),
+          # otomatis dipakai sebagai ref_text (mode ICL). Jika tidak ada, pakai x-vector-only.
+          sidecar_txt = pathlib.Path(ref_audio).with_suffix(".txt")
+          if sidecar_txt.is_file():
+              ref_text = sidecar_txt.read_text(encoding="utf-8").strip()
+              xvec_only = (ref_text == "")
+              print(f"Sidecar transkrip ditemukan ({sidecar_txt}) -> mode ICL")
+          else:
+              ref_text = ""
+              xvec_only = True
+              print("Tidak ada file transkrip sidecar -> mode x-vector-only")
+
+          # Bersihkan & normalisasi audio referensi (-1 dBFS)
+          ref_data, ref_sr = sf.read(ref_audio, dtype="float64")
+          if ref_data.ndim > 1:
+              ref_data = ref_data.mean(axis=1)
+          ref_data = ref_data - np.mean(ref_data)
+          ref_peak = float(np.max(np.abs(ref_data))) if ref_data.size else 0.0
+          target_peak = 10 ** (-1 / 20)
+          if ref_peak > 0:
+              ref_data = ref_data * (target_peak / ref_peak)
+
+          cleaned_ref_path = "work/_ref_cleaned.wav"
+          sf.write(cleaned_ref_path, ref_data, ref_sr)
+
+          model = FasterQwen3TTS.from_pretrained(
+              f"Qwen/Qwen3-TTS-12Hz-{model_size}-Base",
+              backend="ggml",
+              quant=quant,
+          )
+
+          audio_list, sr = model.generate_voice_clone(
+              text=text,
+              language=language,
+              ref_audio=cleaned_ref_path,
+              ref_text=ref_text,
+              xvec_only=xvec_only,
+          )
+          audio = np.concatenate(audio_list) if isinstance(audio_list, list) else audio_list
+          audio = np.asarray(audio, dtype=np.float64)
+
+          peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+          if peak > target_peak:
+              audio = audio * (target_peak / peak)
+
+          sf.write("work/output_clone.wav", audio, sr)
+          dur = len(audio) / sr if sr else 0.0
+          print(f"TTS selesai: work/output_clone.wav ({dur:.2f}s @ {sr} Hz)")
+          PY
+
+      - name: Convert audio (MP3 untuk output & 16kHz WAV untuk alignment)
+        run: |
+          ffmpeg -y -hide_banner -loglevel error -i work/output_clone.wav \
+            -vn -c:a libmp3lame -q:a 2 outputs/audio.mp3
+
+          ffmpeg -y -hide_banner -loglevel error -i work/output_clone.wav \
+            -vn -ar 16000 -ac 1 -c:a pcm_s16le work/audio_16k.wav
+
+      # ---------- STAGE 2: FORCED ALIGNMENT & SRT (2-3 WORDS) ----------
+
+      - name: Install NeMo Forced Aligner environment (venv terpisah)
+        run: |
+          python3 -m venv .venv-nfa
+          .venv-nfa/bin/pip install -q --upgrade pip
+          .venv-nfa/bin/pip install -q --prefer-binary torch --index-url https://download.pytorch.org/whl/cpu
+          .venv-nfa/bin/pip install -q --prefer-binary "nemo_toolkit[asr]" soundfile
+
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA/NeMo.git nfa_repo
+          git -C nfa_repo sparse-checkout set tools/nemo_forced_aligner
+
+      - name: Clean text & build NFA manifest
+        env:
+          TEXT: ${{ inputs.text }}
+        run: |
+          .venv-nfa/bin/python - <<'PY'
+          import json
+          import os
+          import re
+
+          text = os.environ["TEXT"]
+
+          emoji_pattern = re.compile(
+              "["
+              "\U0001F300-\U0001F5FF"
+              "\U0001F600-\U0001F64F"
+              "\U0001F680-\U0001F6FF"
+              "\U0001F700-\U0001F77F"
+              "\U0001F780-\U0001F7FF"
+              "\U0001F800-\U0001F8FF"
+              "\U0001F900-\U0001F9FF"
+              "\U0001FA00-\U0001FA6F"
+              "\U0001FA70-\U0001FAFF"
+              "\U00002600-\U000026FF"
+              "\U00002700-\U000027BF"
+              "\U0001F1E0-\U0001F1FF"
+              "\U00002190-\U000021FF"
+              "\U00002300-\U000023FF"
+              "\U0000FE00-\U0000FE0F"
+              "\U0001F000-\U0001F0FF"
+              "]+",
+              flags=re.UNICODE,
+          )
+          text = emoji_pattern.sub(" ", text)
+          text = re.sub(r"[#@](\w+)", r"\1", text, flags=re.UNICODE)
+          text = re.sub(r"[^\w\s.,!?'-]", " ", text, flags=re.UNICODE)
+          text = re.sub(r"([.,!?])\1+", r"\1", text)
+          text = re.sub(r"\s+", " ", text).strip()
+
+          if not text:
+              raise RuntimeError("Teks kosong setelah dibersihkan.")
+
+          manifest = {
+              "audio_filepath": "work/audio_16k.wav",
+              "text": text,
+          }
+          with open("work/manifest.json", "w", encoding="utf-8") as f:
+              f.write(json.dumps(manifest, ensure_ascii=False) + "\n")
+          print("Manifest dibuat:", text)
+          PY
+
+      - name: Run NeMo Forced Aligner
+        env:
+          LANGUAGE: ${{ inputs.language }}
+        run: |
+          case "$LANGUAGE" in
+            French)  MODEL="stt_fr_fastconformer_hybrid_large_pc" ;;
+            German)  MODEL="stt_de_fastconformer_hybrid_large_pc" ;;
+            Spanish) MODEL="stt_es_fastconformer_hybrid_large_pc" ;;
+            Chinese) MODEL="stt_zh_conformer_ctc_large" ;;
+            *)       MODEL="stt_en_fastconformer_hybrid_large_pc" ;;
+          esac
+          echo "Alignment model ($LANGUAGE): $MODEL"
+
+          .venv-nfa/bin/python nfa_repo/tools/nemo_forced_aligner/align.py \
+            pretrained_name="$MODEL" \
+            manifest_filepath="work/manifest.json" \
+            output_dir="work/nfa_output" \
+            'save_output_file_formats=["ctm"]' \
+            ctm_file_config.remove_blank_tokens=true
+
+      - name: Convert CTM to 2-3 word SRT
+        run: |
+          .venv-nfa/bin/python - <<'PY'
+          import glob
+          import os
+
+          STRIP_CHARS = ".,!?;:'-\""
+          CLAUSE_END = (".", ",", "!", "?", ";", ":")
+          SENTENCE_END = (".", "!", "?")
+
+          def fmt_ts(seconds: float) -> str:
+              ms_total = max(0, round(seconds * 1000))
+              hh, rem = divmod(ms_total, 3_600_000)
+              mm, rem = divmod(rem, 60_000)
+              ss, ms = divmod(rem, 1000)
+              return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+          ctm_files = glob.glob("work/nfa_output/ctm/words/*.ctm")
+          if not ctm_files:
+              raise RuntimeError("Output CTM tidak ditemukan - alignment gagal.")
+
+          words = []
+          with open(ctm_files[0], "r", encoding="utf-8") as f:
+              for line in f:
+                  parts = line.strip().split()
+                  if len(parts) < 5:
+                      continue
+                  start = float(parts[2])
+                  end = start + max(float(parts[3]), 0.05)
+                  raw_word = parts[4]
+                  clean_word = raw_word.strip(STRIP_CHARS)
+                  if not clean_word:
+                      continue
+                  words.append({
+                      "start": start,
+                      "end": end,
+                      "text": clean_word.upper(),
+                      "clause_end": raw_word.endswith(CLAUSE_END),
+                      "sentence_end": raw_word.endswith(SENTENCE_END),
+                  })
+
+          # Pisahkan dulu menjadi frasa alami (berdasarkan tanda baca / jeda > 0.35s)
+          phrases = []
+          cur_phrase = []
+          for i, w in enumerate(words):
+              cur_phrase.append(w)
+              gap = (words[i + 1]["start"] - w["end"]) if i + 1 < len(words) else 999.0
+              if w["clause_end"] or gap > 0.35:
+                  phrases.append(cur_phrase)
+                  cur_phrase = []
+          if cur_phrase:
+              phrases.append(cur_phrase)
+
+          # Bagi tiap frasa menjadi potongan 2-3 kata (hindari sisa 1 kata jika bisa dibagi 2+2)
+          chunks = []
+          for phrase in phrases:
+              n = len(phrase)
+              idx = 0
+              while idx < n:
+                  rem = n - idx
+                  if rem == 4:
+                      size = 2  # 4 kata -> 2 + 2 (lebih rapi daripada 3 + 1)
+                  elif rem >= 3:
+                      # Jika 2 kata pertama sudah cukup panjang (>= 16 huruf), ambil 2 kata saja
+                      len_two = len(phrase[idx]["text"]) + len(phrase[idx + 1]["text"]) + 1
+                      size = 2 if (len_two >= 16 and rem != 3) else 3
+                  else:
+                      size = rem
+
+                  group = phrase[idx : idx + size]
+                  chunks.append({
+                      "start": group[0]["start"],
+                      "end": max(group[-1]["end"], group[0]["start"] + 0.15),
+                      "text": " ".join(item["text"] for item in group),
+                  })
+                  idx += size
+
+          # Pastikan timestamp tidak saling bertumpuk
+          for i in range(len(chunks) - 1):
+              if chunks[i]["end"] > chunks[i + 1]["start"]:
+                  chunks[i]["end"] = max(chunks[i]["start"] + 0.05, chunks[i + 1]["start"])
+
+          out_path = "outputs/subtitle.srt"
+          with open(out_path, "w", encoding="utf-8") as f:
+              for i, c in enumerate(chunks, start=1):
+                  f.write(f"{i}\n{fmt_ts(c['start'])} --> {fmt_ts(c['end'])}\n{c['text']}\n\n")
+
+          print(f"Berhasil membuat {len(chunks)} baris subtitle (2-3 kata) di {out_path}")
+          PY
+
+      - name: Upload SRT & Audio (1 Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-and-subtitle
+          path: |
+            outputs/audio.mp3
+            outputs/subtitle.srt
+          retention-days: 14
+          if-no-files-found: error
