@@ -1,131 +1,556 @@
-name: reel-3d-srt
+name: Render Reel 3D Pro
 
 on:
   workflow_dispatch:
     inputs:
-      audio_url:
-        description: 'URL langsung audio narasi (mp3/wav/m4a)'
+      audio_path:
+        description: 'Lokasi file audio (path di repo mis. bahan/audio.mp3 atau URL langsung)'
         required: true
         type: string
-      srt_url:
-        description: 'URL langsung file SRT (subtitle Inggris)'
+        default: 'bahan/audio.mp3'
+      srt_path:
+        description: 'Lokasi file SRT (path di repo mis. bahan/subtitle.srt atau URL langsung)'
         required: true
         type: string
-      video_name:
-        description: 'Nama keluaran (tanpa .mp4)'
-        required: false
-        default: 'reel'
-        type: string
+        default: 'bahan/subtitle.srt'
 
 permissions:
   contents: write
 
+concurrency:
+  group: render-reel-3d-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 300
     env:
-      IN_AUDIO: ${{ inputs.audio_url }}
-      IN_SRT: ${{ inputs.srt_url }}
-      IN_NAME: ${{ inputs.video_name }}
+      IN_AUDIO: ${{ inputs.audio_path }}
+      IN_SRT: ${{ inputs.srt_path }}
+      GH_TOKEN: ${{ github.token }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install dependencies (FFmpeg & curl)
+      - name: Install system dependencies (FFmpeg, curl, file)
         run: |
-          set -e
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg curl
+          sudo apt-get install -y -qq ffmpeg curl file
 
-      - name: Download audio & SRT
+      - name: Load audio & SRT (local path or URL)
         run: |
-          set -e
-          mkdir -p public build
-          curl -fSL "$IN_AUDIO" -o build/audio_in
-          curl -fSL "$IN_SRT" -o build/narration.srt
-          file build/audio_in || true
-          head -20 build/narration.srt
+          set -euo pipefail
+          WS="$PWD"
+          mkdir -p _reel/public _reel/build
 
-      - name: Normalize narration audio
+          normalize_url() {
+            local url="$1"
+            if echo "$url" | grep -qE 'drive\.google\.com'; then
+              local gid
+              gid=$(echo "$url" | sed -nE 's|.*/file/d/([^/?#]+).*|\1|p')
+              [ -z "$gid" ] && gid=$(echo "$url" | sed -nE 's|.*[?&]id=([^&#]+).*|\1|p')
+              if [ -n "$gid" ]; then
+                echo "https://drive.usercontent.google.com/download?id=${gid}&export=download&confirm=t"
+                return
+              fi
+            fi
+            if echo "$url" | grep -qE 'dropbox\.com'; then
+              if echo "$url" | grep -q 'dl=0'; then echo "$url" | sed 's/dl=0/dl=1/g'
+              elif echo "$url" | grep -q 'dl=1'; then echo "$url"
+              elif echo "$url" | grep -q '?'; then echo "${url}&dl=1"
+              else echo "${url}?dl=1"; fi
+              return
+            fi
+            if echo "$url" | grep -qE 'github\.com/.+/blob/'; then
+              echo "$url" | sed -E 's|https://github\.com/([^/]+/[^/]+)/blob/|https://github.com/\1/raw/|'
+              return
+            fi
+            echo "$url"
+          }
+
+          fetch_asset() {
+            local src="$1"
+            local dst="$2"
+            local label="$3"
+            if echo "$src" | grep -qE '^https?://'; then
+              local url
+              url=$(normalize_url "$src")
+              echo "Downloading $label from: $url"
+              curl -fSL --retry 3 -A "Mozilla/5.0" "$url" -o "$dst"
+            else
+              local local_file="$WS/$src"
+              [ -f "$local_file" ] || { echo "::error::File $label tidak ditemukan di repo: $src"; exit 1; }
+              echo "Using local $label: $local_file"
+              cp "$local_file" "$dst"
+            fi
+          }
+
+          fetch_asset "$IN_AUDIO" "_reel/build/audio_in" "audio"
+          fetch_asset "$IN_SRT" "_reel/build/narration.srt" "SRT"
+
+          AINFO=$(file -b _reel/build/audio_in)
+          echo "Audio info: $AINFO"
+          if echo "$AINFO" | grep -qiE 'HTML|empty|JSON'; then
+            echo "::error::File audio tidak valid (terdeteksi: $AINFO). Jika repo private, gunakan path lokal seperti bahan/audio.mp3."
+            head -c 300 _reel/build/audio_in; echo ""
+            exit 1
+          fi
+          if file -b _reel/build/narration.srt | grep -qiE 'HTML|empty'; then
+            echo "::error::File SRT tidak valid (terdeteksi HTML/kosong)."
+            head -c 300 _reel/build/narration.srt; echo ""
+            exit 1
+          fi
+
+          ffmpeg -v error -y -i _reel/build/audio_in -vn -ac 2 -ar 48000 -c:a pcm_s16le _reel/public/narration.wav
+          ffprobe -v error -show_entries format=duration -of default=nw=1 _reel/public/narration.wav
+
+      - name: Write project config & build scripts
         run: |
-          set -e
-          ffmpeg -v error -y -i build/audio_in -vn -ac 2 -ar 48000 -c:a pcm_s16le public/narration.wav
-          ffprobe -v error -show_entries format=duration -of default=nw=1 public/narration.wav
+          set -euo pipefail
+          mkdir -p _reel/scripts _reel/src/lib
 
-      - name: Scaffold Remotion + Three.js project
-        run: |
-          set -e
-          rm -rf src scripts out chunks
-          mkdir -p src/lib scripts out chunks
-
-          cat > package.json <<'EOF'
+          cat > _reel/package.json <<'EOF_FILE'
           {
-            "name": "reel-3d-srt",
-            "version": "1.0.0",
+            "name": "reel-3d-pro",
+            "version": "2.0.0",
             "private": true,
             "dependencies": {
               "@react-three/fiber": "^8.17.10",
-              "@remotion/bundler": "^4.0.250",
-              "@remotion/cli": "^4.0.250",
-              "@remotion/renderer": "^4.0.250",
-              "@remotion/three": "^4.0.250",
+              "@remotion/bundler": "4.0.250",
+              "@remotion/cli": "4.0.250",
+              "@remotion/renderer": "4.0.250",
+              "@remotion/three": "4.0.250",
               "@types/react": "18.3.3",
               "@types/three": "0.169.0",
-              "react": "^18.3.1",
-              "react-dom": "^18.3.1",
-              "remotion": "^4.0.250",
-              "three": "^0.169.0",
+              "react": "18.3.1",
+              "react-dom": "18.3.1",
+              "remotion": "4.0.250",
+              "three": "0.169.0",
               "typescript": "5.5.4",
-              "@fontsource/montserrat": "^5.1.0",
-              "@fontsource/inter": "^5.1.0"
+              "@fontsource/montserrat": "5.1.0",
+              "@fontsource/inter": "5.1.0",
+              "@fontsource/space-grotesk": "5.1.0"
             },
-            "overrides": { "webpack": "5.83.1" }
+            "overrides": {
+              "webpack": "5.83.1"
+            }
           }
-          EOF
+          EOF_FILE
 
-          cat > tsconfig.json <<'EOF'
+          cat > _reel/tsconfig.json <<'EOF_FILE'
           {"compilerOptions":{"target":"ES2020","module":"ESNext","moduleResolution":"bundler","jsx":"react-jsx","strict":false,"skipLibCheck":true,"esModuleInterop":true,"types":["react"]}}
-          EOF
+          EOF_FILE
 
-          cat > src/fonts.ts <<'EOF'
-          export const loadFonts = async () => {
-            const d: any = document;
-            await Promise.all(
-              ['800', '700', '600'].map((w) =>
-                d.fonts.load(`${w} 40px "Montserrat"`, 'Aa0123456789').catch(() => null)
-              )
-            );
-            await d.fonts.ready;
+          cat > _reel/scripts/parse_srt.mjs <<'EOF_FILE'
+          import fs from 'fs';
+          import {execFileSync} from 'child_process';
+
+          const raw = fs.readFileSync('build/narration.srt', 'utf8')
+            .replace(/^\uFEFF/, '')
+            .replace(/\r/g, '');
+
+          const cues = [];
+          const re = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})([\s\S]*?)(?=\n{2,}|\n*$)/g;
+          let m;
+          let idx = 0;
+          while ((m = re.exec(raw)) !== null) {
+            const start = (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000;
+            const end = (+m[5]) * 3600 + (+m[6]) * 60 + (+m[7]) + (+m[8]) / 1000;
+            const text = (m[9] || '')
+              .replace(/<[^>]+>/g, '')
+              .replace(/^\d+\s*\n/, '')
+              .trim()
+              .replace(/\s+/g, ' ');
+            if (text && end > start) {
+              cues.push({id: idx++, start: +start.toFixed(3), end: +end.toFixed(3), text});
+            }
+          }
+          if (!cues.length) {
+            console.error('ERROR: File SRT kosong atau format timestamp tidak valid.');
+            process.exit(1);
+          }
+
+          const audioDur = parseFloat(
+            execFileSync('ffprobe', [
+              '-v', 'error',
+              '-show_entries', 'format=duration',
+              '-of', 'default=noprint_wrappers=1:nokey=1',
+              'public/narration.wav',
+            ]).toString().trim()
+          ) || 0;
+
+          const srtEnd = cues[cues.length - 1].end;
+          const duration = Math.max(audioDur, srtEnd);
+          const tail = 0.65;
+          const totalS = +(duration + tail).toFixed(3);
+          const totalFrames = Math.max(30, Math.ceil(totalS * 30));
+
+          // Interpolasi per-kata untuk highlight dinamis & sinkronisasi shot
+          const words = [];
+          for (const cue of cues) {
+            const parts = cue.text.split(/\s+/).filter(Boolean);
+            const weights = parts.map((w) => Math.max(2, w.replace(/[^a-zA-Z0-9]/g, '').length));
+            const sumW = weights.reduce((a, b) => a + b, 0);
+            let cur = cue.start;
+            const span = Math.max(0.08, cue.end - cue.start);
+            parts.forEach((w, wi) => {
+              const dur = (span * weights[wi]) / sumW;
+              const e = wi === parts.length - 1 ? cue.end : cur + dur;
+              words.push({w, s: +cur.toFixed(3), e: +e.toFixed(3), cueId: cue.id});
+              cur = e;
+            });
+          }
+
+          const out = {duration: +duration.toFixed(3), totalS, totalFrames, cues, words};
+          fs.writeFileSync('src/captions.json', JSON.stringify(out, null, 2));
+          console.log(`SRT parsed: ${cues.length} cues, ${words.length} words | audio=${audioDur.toFixed(2)}s | total=${totalS}s (${totalFrames} frames)`);
+          EOF_FILE
+
+          cat > _reel/scripts/mix_sfx.mjs <<'EOF_FILE'
+          // Procedural Studio SFX Synthesizer + Sample-Accurate Stereo Mixer (48kHz PCM)
+          // Tidak menggunakan FFmpeg filter_complex sehingga 100% bebas error filtergraph.
+          import fs from 'fs';
+
+          const SR = 48000;
+          const cap = JSON.parse(fs.readFileSync('src/captions.json', 'utf8'));
+          const wavBuf = fs.readFileSync('public/narration.wav');
+
+          // Parse WAV header secara aman (cari chunk 'data')
+          function readStereoWav(buf) {
+            let pos = 12;
+            let channels = 2;
+            let dataOff = 44;
+            let dataLen = buf.length - 44;
+            while (pos + 8 <= buf.length) {
+              const id = buf.toString('ascii', pos, pos + 4);
+              const sz = buf.readUInt32LE(pos + 4);
+              if (id === 'fmt ') channels = buf.readUInt16LE(pos + 10);
+              if (id === 'data') { dataOff = pos + 8; dataLen = Math.min(sz, buf.length - dataOff); break; }
+              pos += 8 + sz + (sz % 2);
+            }
+            const frames = Math.floor(dataLen / (2 * channels));
+            const L = new Float32Array(frames);
+            const R = new Float32Array(frames);
+            for (let i = 0; i < frames; i++) {
+              const base = dataOff + i * 2 * channels;
+              const lv = buf.readInt16LE(base) / 32768;
+              const rv = channels > 1 ? buf.readInt16LE(base + 2) / 32768 : lv;
+              L[i] = lv;
+              R[i] = rv;
+            }
+            return {L, R, frames};
+          }
+
+          function writeStereoWav(path, L, R) {
+            const n = L.length;
+            const out = Buffer.alloc(44 + n * 4);
+            out.write('RIFF', 0);
+            out.writeUInt32LE(36 + n * 4, 4);
+            out.write('WAVE', 8);
+            out.write('fmt ', 12);
+            out.writeUInt32LE(16, 16);
+            out.writeUInt16LE(1, 20);
+            out.writeUInt16LE(2, 22);
+            out.writeUInt32LE(SR, 24);
+            out.writeUInt32LE(SR * 4, 28);
+            out.writeUInt16LE(4, 32);
+            out.writeUInt16LE(16, 34);
+            out.write('data', 36);
+            out.writeUInt32LE(n * 4, 40);
+            for (let i = 0; i < n; i++) {
+              // Smooth soft-clipping limiter agar punchy & tidak pernah pecah
+              const sl = Math.tanh(L[i] * 1.05) * 0.96;
+              const sr = Math.tanh(R[i] * 1.05) * 0.96;
+              out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(sl * 32767))), 44 + i * 4);
+              out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(sr * 32767))), 44 + i * 4 + 2);
+            }
+            fs.writeFileSync(path, out);
+          }
+
+          // PRNG deterministik untuk noise
+          let seed = 421337;
+          const rand = () => {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return (seed / 4294967296) * 2 - 1;
           };
-          EOF
 
-          cat > src/index.ts <<'EOF'
-          import '@fontsource/montserrat/800.css';
-          import '@fontsource/montserrat/700.css';
-          import '@fontsource/inter/400.css';
-          import '@fontsource/inter/600.css';
-          import {registerRoot} from 'remotion';
-          import {Root} from './Root';
-          registerRoot(Root);
-          EOF
+          const makeBuf = (sec) => {
+            const n = Math.max(1, Math.floor(sec * SR));
+            return {L: new Float32Array(n), R: new Float32Array(n), n};
+          };
 
-          cat > src/lib/core.tsx <<'EOF'
+          // 1. Cinematic Whoosh (bandpass swept noise + stereo pan)
+          function synthWhoosh(dur = 0.42, panDir = 1) {
+            const b = makeBuf(dur);
+            let lp = 0, hp = 0, prev = 0;
+            for (let i = 0; i < b.n; i++) {
+              const p = i / b.n;
+              const env = Math.sin(Math.PI * p) ** 1.6;
+              const freq = 220 + Math.sin(Math.PI * p) * 2400;
+              const a = Math.min(0.85, (2 * Math.PI * freq) / SR);
+              const n = rand();
+              lp += a * (n - lp);
+              hp = 0.96 * (hp + lp - prev);
+              prev = lp;
+              const s = hp * env * 0.55;
+              const pan = 0.5 + 0.35 * (p * 2 - 1) * panDir;
+              b.L[i] = s * (1 - pan);
+              b.R[i] = s * pan;
+            }
+            return b;
+          }
+
+          // 2. Cinematic Sub-Bass Impact Boom
+          function synthBoom(dur = 0.95) {
+            const b = makeBuf(dur);
+            let phase = 0;
+            for (let i = 0; i < b.n; i++) {
+              const t = i / SR;
+              const freq = 34 + 92 * Math.exp(-t * 14);
+              phase += (2 * Math.PI * freq) / SR;
+              const env = Math.min(1, t / 0.008) * Math.exp(-t * 3.8);
+              const punch = Math.exp(-t * 48) * rand() * 0.32;
+              const sub = Math.tanh(Math.sin(phase) * 1.45) * env * 0.72;
+              const s = sub + punch;
+              b.L[i] = s;
+              b.R[i] = s * 0.98;
+            }
+            return b;
+          }
+
+          // 3. Social Media Alert / Notification Ping
+          function synthAlert(dur = 0.32, tense = false) {
+            const b = makeBuf(dur);
+            const f1 = tense ? 740 : 880;
+            const f2 = tense ? 554 : 1318;
+            for (let i = 0; i < b.n; i++) {
+              const t = i / SR;
+              const env1 = Math.exp(-t * 22);
+              const env2 = t > 0.07 ? Math.exp(-(t - 0.07) * 16) : 0;
+              const s1 = (Math.sin(2 * Math.PI * f1 * t) + 0.3 * Math.sin(2 * Math.PI * f1 * 2 * t)) * env1;
+              const s2 = (Math.sin(2 * Math.PI * f2 * t) + 0.25 * Math.sin(2 * Math.PI * f2 * 2 * t)) * env2;
+              const s = (s1 * 0.45 + s2 * 0.5) * 0.45;
+              b.L[i] = s * 0.92;
+              b.R[i] = s * 1.05;
+            }
+            return b;
+          }
+
+          // 4. Tactile Mechanical Keyboard Click Burst
+          function synthTyping(dur = 0.55) {
+            const b = makeBuf(dur);
+            const hits = [0.02, 0.11, 0.19, 0.29, 0.36, 0.45];
+            for (const h of hits) {
+              const start = Math.floor(h * SR);
+              const len = Math.floor(0.03 * SR);
+              for (let k = 0; k < len && start + k < b.n; k++) {
+                const t = k / SR;
+                const env = Math.exp(-t * 170);
+                const click = (rand() * 0.65 + Math.sin(2 * Math.PI * 2400 * t) * 0.35) * env * 0.42;
+                b.L[start + k] += click * 0.95;
+                b.R[start + k] += click * 1.05;
+              }
+            }
+            return b;
+          }
+
+          // 5. Lush AI Clarity Chime (Harmonic Bell Chord)
+          function synthChime(dur = 1.45) {
+            const b = makeBuf(dur);
+            const freqs = [523.25, 659.25, 783.99, 987.77, 1174.66];
+            for (let i = 0; i < b.n; i++) {
+              const t = i / SR;
+              const atk = Math.min(1, t / 0.035);
+              let sl = 0, sr = 0;
+              freqs.forEach((f, idx) => {
+                const env = atk * Math.exp(-t * (2.1 + idx * 0.35));
+                const v1 = Math.sin(2 * Math.PI * f * t);
+                const v2 = Math.sin(2 * Math.PI * (f * 1.003) * t);
+                sl += v1 * env * (0.16 / (1 + idx * 0.25));
+                sr += v2 * env * (0.16 / (1 + idx * 0.25));
+              });
+              b.L[i] = sl * 0.95;
+              b.R[i] = sr * 0.95;
+            }
+            return b;
+          }
+
+          // 6. Smooth Tension Riser
+          function synthRiser(dur = 1.15) {
+            const b = makeBuf(dur);
+            let lp = 0, phase = 0;
+            for (let i = 0; i < b.n; i++) {
+              const p = i / b.n;
+              const env = (p ** 2.1) * (p > 0.92 ? (1 - p) / 0.08 : 1);
+              const f = 140 + p * p * 1200;
+              phase += (2 * Math.PI * f) / SR;
+              const a = Math.min(0.85, (2 * Math.PI * (300 + p * 3500)) / SR);
+              lp += a * (rand() - lp);
+              const s = (lp * 0.38 + Math.sin(phase) * 0.22) * env * 0.55;
+              b.L[i] = s * (0.85 + 0.15 * Math.sin(p * 12));
+              b.R[i] = s * (0.85 - 0.15 * Math.sin(p * 12));
+            }
+            return b;
+          }
+
+          // 7. Ascending Growth Sparkle Arpeggio
+          function synthSparkle(dur = 1.1) {
+            const b = makeBuf(dur);
+            const notes = [587.33, 739.99, 880.0, 1174.66, 1479.98];
+            notes.forEach((f, idx) => {
+              const start = Math.floor(idx * 0.11 * SR);
+              for (let i = start; i < b.n; i++) {
+                const t = (i - start) / SR;
+                const env = Math.min(1, t / 0.012) * Math.exp(-t * 5.2);
+                const s = (Math.sin(2 * Math.PI * f * t) + 0.25 * Math.sin(2 * Math.PI * f * 2 * t)) * env * 0.18;
+                const pan = 0.25 + (idx / (notes.length - 1)) * 0.5;
+                b.L[i] += s * (1 - pan);
+                b.R[i] += s * pan;
+              }
+            });
+            return b;
+          }
+
+          // Load narration & prepare master timeline
+          const nar = readStereoWav(wavBuf);
+          const totalFrames = Math.max(nar.frames, Math.ceil(cap.totalS * SR));
+          const masterL = new Float32Array(totalFrames);
+          const masterR = new Float32Array(totalFrames);
+
+          // Copy narration + hitung speech envelope untuk auto-ducking bed
+          const envSpeech = new Float32Array(totalFrames);
+          let smoothEnv = 0;
+          for (let i = 0; i < totalFrames; i++) {
+            const nl = i < nar.frames ? nar.L[i] : 0;
+            const nr = i < nar.frames ? nar.R[i] : 0;
+            masterL[i] = nl;
+            masterR[i] = nr;
+            const mag = Math.max(Math.abs(nl), Math.abs(nr));
+            smoothEnv = mag > smoothEnv ? smoothEnv * 0.992 + mag * 0.008 : smoothEnv * 0.9994 + mag * 0.0006;
+            envSpeech[i] = smoothEnv;
+          }
+
+          // Subtle cinematic atmospheric pad bed (tense minor di awal -> warm major di akhir)
+          const midT = cap.duration * 0.48;
+          for (let i = 0; i < totalFrames; i++) {
+            const t = i / SR;
+            const fadeIn = Math.min(1, t / 0.6);
+            const fadeOut = Math.min(1, Math.max(0, (cap.totalS - t) / 0.7));
+            const morph = Math.max(0, Math.min(1, (t - midT) / 2.2));
+            // Tense chord (D2, A2, F3) -> Uplifting chord (D2, A2, F#3, D4)
+            const thirdF = 174.61 * (1 - morph) + 185.0 * morph;
+            const padL =
+              0.38 * Math.sin(2 * Math.PI * 73.42 * t) +
+              0.26 * Math.sin(2 * Math.PI * 110.0 * t + 0.3) +
+              0.22 * Math.sin(2 * Math.PI * thirdF * t) +
+              0.14 * morph * Math.sin(2 * Math.PI * 293.66 * t);
+            const padR =
+              0.38 * Math.sin(2 * Math.PI * 73.55 * t + 0.5) +
+              0.26 * Math.sin(2 * Math.PI * 110.18 * t) +
+              0.22 * Math.sin(2 * Math.PI * (thirdF * 1.002) * t) +
+              0.14 * morph * Math.sin(2 * Math.PI * 294.1 * t);
+            const duck = 1 - Math.min(0.62, envSpeech[i] * 4.5);
+            const gain = 0.048 * fadeIn * fadeOut * duck;
+            masterL[i] += padL * gain;
+            masterR[i] += padR * gain;
+          }
+
+          function overlay(sfx, atSec, gain = 1.0) {
+            const start = Math.max(0, Math.round(atSec * SR));
+            for (let i = 0; i < sfx.n && start + i < totalFrames; i++) {
+              masterL[start + i] += sfx.L[i] * gain;
+              masterR[start + i] += sfx.R[i] * gain;
+            }
+          }
+
+          const sWhooshL = synthWhoosh(0.42, 1);
+          const sWhooshR = synthWhoosh(0.42, -1);
+          const sBoom = synthBoom(0.95);
+          const sAlertTense = synthAlert(0.32, true);
+          const sAlertBright = synthAlert(0.32, false);
+          const sTyping = synthTyping(0.55);
+          const sChime = synthChime(1.45);
+          const sRiser = synthRiser(1.15);
+          const sSparkle = synthSparkle(1.1);
+
+          // Opening impact & whoosh
+          overlay(sWhooshL, 0.05, 0.55);
+
+          let sfxCount = 1;
+          let lastWhoosh = 0;
+          cap.cues.forEach((c, idx) => {
+            const txt = c.text;
+            // Transisi halus berkala (minimal jeda 2.1 detik agar tidak berisik)
+            if (idx > 0 && c.start - lastWhoosh >= 2.1) {
+              overlay(idx % 2 === 0 ? sWhooshL : sWhooshR, Math.max(0, c.start - 0.12), 0.36);
+              lastWhoosh = c.start;
+              sfxCount++;
+            }
+            if (/social|loud|alert|phone|post/i.test(txt)) {
+              overlay(sAlertTense, c.start + 0.04, 0.42);
+              sfxCount++;
+            }
+            if (/wrong|turns on|nothing worked|crash|panic/i.test(txt)) {
+              overlay(sBoom, Math.max(0, c.start - 0.02), 0.58);
+              sfxCount++;
+            }
+            if (/captions|words|timing|asked|questions|tested|prompt/i.test(txt)) {
+              overlay(sTyping, c.start + 0.02, 0.38);
+              sfxCount++;
+            }
+            if (/stopped|broke|problem|ai|think clearly/i.test(txt)) {
+              overlay(sChime, Math.max(0, c.start - 0.05), 0.44);
+              sfxCount++;
+            }
+            if (/comments changed|reach grew|listening/i.test(txt)) {
+              overlay(sSparkle, c.start, 0.42);
+              overlay(sAlertBright, c.start + 0.15, 0.28);
+              sfxCount += 2;
+            }
+            if (/changed everything|finally|solved/i.test(txt)) {
+              overlay(sRiser, Math.max(0, c.start - 0.85), 0.44);
+              overlay(sBoom, c.start, 0.52);
+              overlay(sChime, c.start + 0.04, 0.52);
+              sfxCount += 3;
+            }
+          });
+
+          writeStereoWav('public/mix.wav', masterL, masterR);
+          console.log(`SFX mixed cleanly -> public/mix.wav (${(totalFrames / SR).toFixed(2)}s, ${sfxCount} SFX events + adaptive pad)`);
+          EOF_FILE
+
+      - name: Write 3D PBR Engine & Anatomical Character (src/lib)
+        run: |
+          set -euo pipefail
+          mkdir -p _reel/src/lib
+
+          cat > _reel/src/lib/core.tsx <<'EOF_FILE'
           import * as THREE from 'three';
+          import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
           export type V3 = [number, number, number];
           export type CamSpec = {p: V3; l: V3; fov: number; roll?: number};
 
-          export const eo3 = (p: number) => {
-            const c = Math.min(1, Math.max(0, p));
-            return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
-          };
+          export const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
           export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-          export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
+          export const eo3 = (x: number) => 1 - Math.pow(1 - clamp(x), 3);
+          export const eio = (x: number) => {
+            const c = clamp(x);
+            return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+          };
+          export const prog = (u: number, a: number, b: number) => clamp((u - a) / Math.max(1e-4, b - a));
+          export const rnd = (i: number) => {
+            const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+            return x - Math.floor(x);
+          };
 
           export const camLerp = (a: CamSpec, b: CamSpec, t: number): CamSpec => ({
             p: [lerp(a.p[0], b.p[0], t), lerp(a.p[1], b.p[1], t), lerp(a.p[2], b.p[2], t)],
@@ -134,517 +559,1885 @@ jobs:
             roll: lerp(a.roll || 0, b.roll || 0, t),
           });
 
-          export const handheld = (c: CamSpec, t: number, amp = 0.006): CamSpec => ({
+          export const camOrbit = (
+            center: V3,
+            r0: number,
+            r1: number,
+            ang0: number,
+            ang1: number,
+            y0: number,
+            y1: number,
+            fov0: number,
+            fov1: number,
+            t: number,
+            roll = 0
+          ): CamSpec => {
+            const r = lerp(r0, r1, t);
+            const a = lerp(ang0, ang1, t);
+            const y = lerp(y0, y1, t);
+            return {
+              p: [center[0] + Math.sin(a) * r, y, center[2] + Math.cos(a) * r],
+              l: center,
+              fov: lerp(fov0, fov1, t),
+              roll,
+            };
+          };
+
+          export const handheld = (c: CamSpec, t: number, amp = 0.007): CamSpec => ({
             ...c,
             p: [
-              c.p[0] + Math.sin(t * 1.7) * amp,
-              c.p[1] + Math.sin(t * 2.3 + 1) * amp,
-              c.p[2] + Math.sin(t * 1.1 + 2) * amp,
+              c.p[0] + Math.sin(t * 1.55) * amp + Math.sin(t * 3.1) * amp * 0.25,
+              c.p[1] + Math.cos(t * 1.25) * amp,
+              c.p[2] + Math.sin(t * 0.95 + 1.1) * amp * 0.6,
             ],
             l: [
-              c.l[0] + Math.sin(t * 1.3) * amp * 0.4,
-              c.l[1] + Math.sin(t * 1.9 + 1) * amp * 0.4,
+              c.l[0] + Math.sin(t * 1.85) * amp * 0.5,
+              c.l[1] + Math.cos(t * 1.65) * amp * 0.5,
               c.l[2],
             ],
           });
 
-          const matCache = new Map<string, THREE.MeshPhysicalMaterial>();
+          // Cached PBR Geometry Builder
+          const geoCache = new Map<string, THREE.BufferGeometry>();
+          export const cachedGeo = (key: string, fn: () => THREE.BufferGeometry) => {
+            let g = geoCache.get(key);
+            if (!g) {
+              g = fn();
+              geoCache.set(key, g);
+            }
+            return g;
+          };
+
+          export const G = {
+            box: (w: number, h: number, d: number) => cachedGeo(`b_${w}_${h}_${d}`, () => new THREE.BoxGeometry(w, h, d)),
+            rbox: (w: number, h: number, d: number, r = 0.025, seg = 4) =>
+              cachedGeo(`rb_${w}_${h}_${d}_${r}_${seg}`, () => new RoundedBoxGeometry(w, h, d, seg, r)),
+            sph: (r: number, ws = 32, hs = 24) => cachedGeo(`s_${r}_${ws}_${hs}`, () => new THREE.SphereGeometry(r, ws, hs)),
+            cyl: (rt: number, rb: number, h: number, seg = 24) =>
+              cachedGeo(`c_${rt}_${rb}_${h}_${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, seg)),
+            cap: (r: number, len: number, seg = 18) =>
+              cachedGeo(`cp_${r}_${len}_${seg}`, () => new THREE.CapsuleGeometry(r, Math.max(0.001, len), 10, seg)),
+            tor: (r: number, t: number, a = Math.PI * 2, seg = 40) =>
+              cachedGeo(`t_${r}_${t}_${a}_${seg}`, () => new THREE.TorusGeometry(r, t, 14, seg, a)),
+            lathe: (key: string, pts: [number, number][], seg = 28) =>
+              cachedGeo(`lt_${key}_${seg}`, () => {
+                const v2 = pts.map(([x, y]) => new THREE.Vector2(Math.max(0.0005, x), y));
+                const g = new THREE.LatheGeometry(v2, seg);
+                g.computeVertexNormals();
+                return g;
+              }),
+            // Curved ultrawide screen mesh (UV upright & facing +Z, concave toward +Z)
+            curvedScreen: (w: number, h: number, curveDepth = 0.09, segX = 28) =>
+              cachedGeo(`cs_${w}_${h}_${curveDepth}_${segX}`, () => {
+                const g = new THREE.PlaneGeometry(w, h, segX, 4);
+                const pos = g.attributes.position;
+                for (let i = 0; i < pos.count; i++) {
+                  const x = pos.getX(i);
+                  const nx = x / (w * 0.5); // -1..1
+                  const z = nx * nx * curveDepth;
+                  pos.setZ(i, z);
+                }
+                g.computeVertexNormals();
+                return g;
+              }),
+          };
+
+          // Cached PBR Materials
+          const matCache = new Map<string, THREE.Material>();
           export const MAT = (color: string, opts: any = {}) => {
-            const key = color + JSON.stringify(opts);
-            const cached = matCache.get(key);
-            if (cached) return cached;
-            const mat = new THREE.MeshPhysicalMaterial({
-              color: new THREE.Color(color),
-              roughness: opts.roughness ?? 0.55,
-              metalness: opts.metalness ?? 0,
-              clearcoat: opts.clearcoat ?? 0,
-              clearcoatRoughness: opts.clearcoatRoughness ?? 0.3,
-              emissive: new THREE.Color(opts.emissive ?? '#000000'),
-              emissiveIntensity: opts.emissiveIntensity ?? 0,
-              transparent: opts.transparent ?? false,
-              opacity: opts.opacity ?? 1,
-            });
-            matCache.set(key, mat);
-            return mat;
+            const mapId = opts.map ? opts.map.uuid : '';
+            const key = `${color}|${mapId}|${opts.roughness ?? 0.55}|${opts.metalness ?? 0}|${opts.clearcoat ?? 0}|${opts.emissive ?? ''}|${opts.emissiveIntensity ?? 0}|${opts.opacity ?? 1}|${opts.phys ? 1 : 0}|${opts.side ?? 0}`;
+            let m = matCache.get(key);
+            if (!m) {
+              if (opts.phys || opts.clearcoat) {
+                m = new THREE.MeshPhysicalMaterial({
+                  color: new THREE.Color(color),
+                  map: opts.map || null,
+                  roughness: opts.roughness ?? 0.5,
+                  metalness: opts.metalness ?? 0,
+                  clearcoat: opts.clearcoat ?? 0,
+                  clearcoatRoughness: opts.clearcoatRoughness ?? 0.25,
+                  sheen: opts.sheen ?? 0,
+                  sheenRoughness: opts.sheenRoughness ?? 0.6,
+                  sheenColor: new THREE.Color(opts.sheenColor ?? '#ffffff'),
+                  emissive: new THREE.Color(opts.emissive ?? '#000000'),
+                  emissiveIntensity: opts.emissiveIntensity ?? 0,
+                  transparent: (opts.opacity ?? 1) < 1 || !!opts.transparent,
+                  opacity: opts.opacity ?? 1,
+                  side: opts.side ?? THREE.FrontSide,
+                });
+              } else {
+                m = new THREE.MeshStandardMaterial({
+                  color: new THREE.Color(color),
+                  map: opts.map || null,
+                  roughness: opts.roughness ?? 0.6,
+                  metalness: opts.metalness ?? 0.05,
+                  emissive: new THREE.Color(opts.emissive ?? '#000000'),
+                  emissiveIntensity: opts.emissiveIntensity ?? 0,
+                  transparent: (opts.opacity ?? 1) < 1 || !!opts.transparent,
+                  opacity: opts.opacity ?? 1,
+                  side: opts.side ?? THREE.FrontSide,
+                });
+              }
+              matCache.set(key, m);
+            }
+            return m;
           };
 
           export {THREE};
-          EOF
+          EOF_FILE
 
-          cat > src/lib/Character.tsx <<'EOF'
-          import React from 'react';
+          cat > _reel/src/lib/textures.ts <<'EOF_FILE'
           import * as THREE from 'three';
-          import {MAT, V3} from './core';
+          import {rnd} from './core';
+
+          const cache = new Map<string, THREE.CanvasTexture>();
+
+          function makeTex(
+            key: string,
+            w: number,
+            h: number,
+            draw: (c: CanvasRenderingContext2D, w: number, h: number) => void,
+            rep: [number, number] = [1, 1],
+            repeat = false
+          ) {
+            const k = `${key}_${rep[0]}x${rep[1]}`;
+            let t = cache.get(k);
+            if (t) return t;
+            const cv = document.createElement('canvas');
+            cv.width = w;
+            cv.height = h;
+            draw(cv.getContext('2d')!, w, h);
+            t = new THREE.CanvasTexture(cv);
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.anisotropy = 8;
+            if (repeat) {
+              t.wrapS = t.wrapT = THREE.RepeatWrapping;
+              t.repeat.set(rep[0], rep[1]);
+            }
+            cache.set(k, t);
+            return t;
+          }
+
+          export const woodTex = (tone = '#5a3a26', rep: [number, number] = [2, 2]) =>
+            makeTex(
+              'wood_' + tone,
+              512,
+              512,
+              (c, w, h) => {
+                c.fillStyle = tone;
+                c.fillRect(0, 0, w, h);
+                for (let i = 0; i < 90; i++) {
+                  const y = (i / 90) * h;
+                  c.strokeStyle = i % 2 === 0 ? 'rgba(0,0,0,0.14)' : 'rgba(255,215,175,0.07)';
+                  c.lineWidth = 2 + rnd(i) * 4;
+                  c.beginPath();
+                  c.moveTo(0, y);
+                  c.bezierCurveTo(w * 0.33, y + (rnd(i + 1) - 0.5) * 18, w * 0.66, y + (rnd(i + 2) - 0.5) * 18, w, y);
+                  c.stroke();
+                }
+              },
+              rep,
+              true
+            );
+
+          export const floorTex = (rep: [number, number] = [5, 5]) =>
+            makeTex(
+              'floor_oak',
+              512,
+              512,
+              (c, w, h) => {
+                c.fillStyle = '#1b1d28';
+                c.fillRect(0, 0, w, h);
+                const rows = 8;
+                const rh = h / rows;
+                for (let r = 0; r < rows; r++) {
+                  const shade = 24 + Math.floor(rnd(r * 7) * 12);
+                  c.fillStyle = `rgb(${shade + 8}, ${shade + 4}, ${shade + 12})`;
+                  c.fillRect(0, r * rh + 2, w, rh - 3);
+                  c.fillStyle = 'rgba(0,0,0,0.35)';
+                  c.fillRect(0, r * rh, w, 2);
+                  const split = Math.floor(rnd(r * 13 + 3) * w);
+                  c.fillRect(split, r * rh, 2, rh);
+                  c.fillStyle = 'rgba(255,255,255,0.03)';
+                  c.fillRect(0, r * rh + 3, w, 6);
+                }
+              },
+              rep,
+              true
+            );
+
+          export const concreteTex = (base = '#232638', rep: [number, number] = [3, 2]) =>
+            makeTex(
+              'conc_' + base,
+              512,
+              512,
+              (c, w, h) => {
+                c.fillStyle = base;
+                c.fillRect(0, 0, w, h);
+                for (let i = 0; i < 1600; i++) {
+                  const a = rnd(i * 3) * 0.06;
+                  c.fillStyle = i % 2 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a * 1.4})`;
+                  c.fillRect(rnd(i + 1) * w, rnd(i + 2) * h, 4 + rnd(i + 4) * 12, 4 + rnd(i + 5) * 12);
+                }
+                c.strokeStyle = 'rgba(0,0,0,0.22)';
+                c.lineWidth = 3;
+                c.strokeRect(2, 2, w - 4, h - 4);
+              },
+              rep,
+              true
+            );
+
+          export const fabricTex = (base = '#273147') =>
+            makeTex(
+              'fab_' + base,
+              256,
+              256,
+              (c, w, h) => {
+                c.fillStyle = base;
+                c.fillRect(0, 0, w, h);
+                for (let y = 0; y < h; y += 4) {
+                  c.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.05)';
+                  c.fillRect(0, y, w, 2);
+                }
+                for (let x = 0; x < w; x += 4) {
+                  c.fillStyle = x % 8 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.04)';
+                  c.fillRect(x, 0, 2, h);
+                }
+              },
+              [4, 4],
+              true
+            );
+
+          export const glowTex = () =>
+            makeTex('glow_soft', 256, 256, (c) => {
+              const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+              g.addColorStop(0, 'rgba(255,255,255,1)');
+              g.addColorStop(0.3, 'rgba(255,255,255,0.42)');
+              g.addColorStop(0.7, 'rgba(255,255,255,0.08)');
+              g.addColorStop(1, 'rgba(255,255,255,0)');
+              c.fillStyle = g;
+              c.fillRect(0, 0, 256, 256);
+            });
+
+          export const irisTex = (col = '#4a3322') =>
+            makeTex('iris_' + col, 256, 256, (c) => {
+              c.fillStyle = '#f2efe9';
+              c.fillRect(0, 0, 256, 256);
+              const g = c.createRadialGradient(128, 128, 18, 128, 128, 72);
+              g.addColorStop(0, '#120d0a');
+              g.addColorStop(0.38, '#120d0a');
+              g.addColorStop(0.42, '#825736');
+              g.addColorStop(0.78, col);
+              g.addColorStop(0.95, '#1b1410');
+              g.addColorStop(1, 'rgba(242,239,233,0)');
+              c.fillStyle = g;
+              c.beginPath();
+              c.arc(128, 128, 72, 0, Math.PI * 2);
+              c.fill();
+              // Specular catchlight
+              c.fillStyle = 'rgba(255,255,255,0.94)';
+              c.beginPath();
+              c.arc(106, 102, 14, 0, Math.PI * 2);
+              c.fill();
+              c.fillStyle = 'rgba(255,255,255,0.5)';
+              c.beginPath();
+              c.arc(146, 148, 6, 0, Math.PI * 2);
+              c.fill();
+            });
+
+          export const citySkyTex = (mood: 'night' | 'sunset' | 'golden') =>
+            makeTex('city_' + mood, 1024, 512, (c, w, h) => {
+              const g = c.createLinearGradient(0, 0, 0, h);
+              if (mood === 'night') {
+                g.addColorStop(0, '#070b1e');
+                g.addColorStop(0.55, '#131b3f');
+                g.addColorStop(1, '#261e4a');
+              } else if (mood === 'sunset') {
+                g.addColorStop(0, '#141c3d');
+                g.addColorStop(0.5, '#59335c');
+                g.addColorStop(1, '#e87e52');
+              } else {
+                g.addColorStop(0, '#1c355e');
+                g.addColorStop(0.52, '#6d7c9e');
+                g.addColorStop(1, '#ffcf86');
+              }
+              c.fillStyle = g;
+              c.fillRect(0, 0, w, h);
+              // Distant layer
+              for (let i = 0; i < 34; i++) {
+                const bw = 24 + rnd(i) * 44;
+                const bh = 90 + rnd(i + 7) * 230;
+                const bx = i * 32 - 10;
+                c.fillStyle = mood === 'golden' ? 'rgba(26,34,58,0.65)' : 'rgba(9,13,32,0.82)';
+                c.fillRect(bx, h - bh, bw, bh);
+                for (let wy = h - bh + 12; wy < h - 18; wy += 16) {
+                  for (let wx = bx + 5; wx < bx + bw - 8; wx += 11) {
+                    if (rnd(wx * 3 + wy * 7) > 0.58) {
+                      c.fillStyle = rnd(wx + wy) > 0.7 ? '#7ce4ff' : '#ffd478';
+                      c.globalAlpha = mood === 'golden' ? 0.45 : 0.78;
+                      c.fillRect(wx, wy, 6, 8);
+                    }
+                  }
+                }
+                c.globalAlpha = 1;
+              }
+              // Atmospheric horizon mist
+              const mist = c.createLinearGradient(0, h * 0.68, 0, h);
+              mist.addColorStop(0, 'rgba(0,0,0,0)');
+              mist.addColorStop(1, mood === 'night' ? 'rgba(90,120,255,0.22)' : 'rgba(255,195,120,0.34)');
+              c.fillStyle = mist;
+              c.fillRect(0, h * 0.68, w, h * 0.32);
+            });
+
+          export const screenTex = (mode: 'chaos' | 'flat' | 'ai' | 'growth') =>
+            makeTex('scr_' + mode, 1024, 440, (c, w, h) => {
+              const bg = c.createLinearGradient(0, 0, w, h);
+              bg.addColorStop(0, '#090e1c');
+              bg.addColorStop(1, '#11192e');
+              c.fillStyle = bg;
+              c.fillRect(0, 0, w, h);
+              // Subtle grid
+              c.strokeStyle = 'rgba(130,170,255,0.07)';
+              c.lineWidth = 1;
+              for (let x = 0; x < w; x += 48) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
+              for (let y = 0; y < h; y += 48) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+
+              // Header bar
+              c.fillStyle = 'rgba(255,255,255,0.05)';
+              c.fillRect(0, 0, w, 54);
+              const accent = mode === 'chaos' || mode === 'flat' ? '#ff4466' : mode === 'ai' ? '#38d9ff' : '#2ee59d';
+              c.fillStyle = accent;
+              c.fillRect(0, 52, w, 3);
+              c.fillStyle = '#e8f0ff';
+              c.font = '700 24px "Space Grotesk", Inter, sans-serif';
+              const title =
+                mode === 'chaos'
+                  ? 'LIVE FEED  •  99+ CRITICAL ALERTS'
+                  : mode === 'flat'
+                    ? 'ANALYTICS  •  ENGAGEMENT STALLED'
+                    : mode === 'ai'
+                      ? 'AI STRATEGY MATRIX  •  CLARITY MODE'
+                      : 'GROWTH TELEMETRY  •  REACH +480%';
+              c.fillText(title, 28, 35);
+
+              if (mode === 'chaos') {
+                const msgs = [
+                  ['@viral_watch', 'Deleting this won’t help anymore...', '#ff4d6d'],
+                  ['@daily_feed', 'Why would they even post that?!', '#ff6b4a'],
+                  ['@trend_pulse', 'RATIOED  •  -14.2K sentiment drop', '#ff3b5c'],
+                ];
+                msgs.forEach(([user, txt, col], i) => {
+                  const y = 84 + i * 108;
+                  c.fillStyle = 'rgba(255,58,92,0.14)';
+                  c.beginPath(); (c as any).roundRect(32, y, 560, 88, 16); c.fill();
+                  c.strokeStyle = col; c.lineWidth = 2; c.stroke();
+                  c.fillStyle = col; c.font = '700 20px Inter, sans-serif'; c.fillText(user, 56, y + 34);
+                  c.fillStyle = '#f5f7ff'; c.font = '500 22px Inter, sans-serif'; c.fillText(txt, 56, y + 66);
+                });
+                // Right red warning meter
+                c.strokeStyle = '#ff3b5c'; c.lineWidth = 14;
+                c.beginPath(); c.arc(805, 245, 115, 0, Math.PI * 2); c.stroke();
+                c.fillStyle = '#ff4d6d'; c.font = '800 58px Montserrat, sans-serif';
+                c.textAlign = 'center'; c.fillText('99+', 805, 258);
+                c.font = '700 20px Inter, sans-serif'; c.fillText('BACKLASH', 805, 294);
+                c.textAlign = 'left';
+              } else if (mode === 'flat') {
+                const pts = [190, 175, 145, 155, 120, 118, 95, 92, 84, 82];
+                c.strokeStyle = '#ff5a6e'; c.lineWidth = 6; c.beginPath();
+                pts.forEach((v, i) => {
+                  const x = 60 + i * 96; const y = 370 - v;
+                  if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+                });
+                c.stroke();
+                c.fillStyle = 'rgba(255,90,110,0.14)';
+                c.lineTo(60 + (pts.length - 1) * 96, 370); c.lineTo(60, 370); c.closePath(); c.fill();
+                ['Longer captions: 0%', 'Softer words: -2%', 'New timing: No lift'].forEach((t, i) => {
+                  c.fillStyle = 'rgba(255,255,255,0.06)';
+                  c.beginPath(); (c as any).roundRect(60 + i * 310, 86, 285, 58, 12); c.fill();
+                  c.fillStyle = '#ffb3be'; c.font = '600 21px Inter, sans-serif'; c.fillText(t, 80 + i * 310, 122);
+                });
+              } else if (mode === 'ai') {
+                const steps = [
+                  ['01  BREAK DOWN', 'Root cause isolated', '#38d9ff'],
+                  ['02  ASK PRECISELY', 'Clear audience lens', '#7c6cff'],
+                  ['03  TEST ANSWERS', 'Verified signal loop', '#2ee59d'],
+                ];
+                steps.forEach(([h1, sub, col], i) => {
+                  const x = 40 + i * 320;
+                  c.fillStyle = 'rgba(56,217,255,0.09)';
+                  c.beginPath(); (c as any).roundRect(x, 108, 292, 240, 20); c.fill();
+                  c.strokeStyle = col; c.lineWidth = 3; c.stroke();
+                  c.fillStyle = col; c.font = '800 26px "Space Grotesk", sans-serif'; c.fillText(h1, x + 26, 168);
+                  c.fillStyle = '#d9ecff'; c.font = '500 22px Inter, sans-serif'; c.fillText(sub, x + 26, 222);
+                  // Progress bar
+                  c.fillStyle = 'rgba(255,255,255,0.12)';
+                  c.fillRect(x + 26, 288, 240, 14);
+                  c.fillStyle = col;
+                  c.fillRect(x + 26, 288, 240 * (0.72 + i * 0.13), 14);
+                });
+              } else {
+                const pts = [52, 68, 95, 130, 175, 220, 270, 315, 345, 362];
+                const grad = c.createLinearGradient(0, 60, 0, 380);
+                grad.addColorStop(0, 'rgba(46,229,157,0.45)');
+                grad.addColorStop(1, 'rgba(46,229,157,0.02)');
+                c.strokeStyle = '#2ee59d'; c.lineWidth = 8; c.beginPath();
+                pts.forEach((v, i) => {
+                  const x = 60 + i * 98; const y = 395 - v;
+                  if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+                });
+                c.stroke();
+                c.fillStyle = grad;
+                c.lineTo(60 + (pts.length - 1) * 98, 395); c.lineTo(60, 395); c.closePath(); c.fill();
+                pts.forEach((v, i) => {
+                  const x = 60 + i * 98; const y = 395 - v;
+                  c.fillStyle = '#ffffff'; c.beginPath(); c.arc(x, y, 7, 0, Math.PI * 2); c.fill();
+                });
+                c.fillStyle = '#2ee59d'; c.font = '800 44px Montserrat, sans-serif';
+                c.fillText('+480% REACH', 70, 132);
+                c.fillStyle = '#cfe8ff'; c.font = '600 24px Inter, sans-serif';
+                c.fillText('Positive sentiment  •  Active listeners', 70, 172);
+              }
+            });
+
+          export const holoCardTex = (title: string, body: string, accent: string) =>
+            makeTex(`hc_${title}_${accent}`, 512, 220, (c, w, h) => {
+              c.clearRect(0, 0, w, h);
+              c.fillStyle = 'rgba(10,16,32,0.88)';
+              c.beginPath(); (c as any).roundRect(8, 8, w - 16, h - 16, 28); c.fill();
+              c.strokeStyle = accent; c.lineWidth = 6; c.stroke();
+              // Glowing avatar circle
+              c.fillStyle = accent;
+              c.beginPath(); c.arc(68, 80, 28, 0, Math.PI * 2); c.fill();
+              c.fillStyle = '#ffffff';
+              c.font = '800 28px Montserrat, sans-serif';
+              c.fillText(title, 118, 84);
+              c.fillStyle = '#d8e4ff';
+              c.font = '500 26px Inter, sans-serif';
+              c.fillText(body, 42, 162);
+            });
+          EOF_FILE
+
+          cat > _reel/src/lib/Character.tsx <<'EOF_FILE'
+          import React, {useMemo} from 'react';
+          import * as THREE from 'three';
+          import {G, MAT, V3, clamp, lerp, THREE as T3} from './core';
+          import {fabricTex, irisTex} from './textures';
 
           export type Arm = [number, number, number];
-          export type Pose = {sitH: number; lean: number; aL: Arm; aR: Arm; lL: Arm; lR: Arm};
+          export type Pose = {
+            sitH: number;
+            lean: number;
+            twist?: number;
+            hx: number;
+            hy: number;
+            hz: number;
+            aL: Arm;
+            aR: Arm;
+            lL: Arm;
+            lR: Arm;
+          };
+
           const d = (x: number) => (x * Math.PI) / 180;
-          const base = (o: Partial<Pose>): Pose => ({
+          const basePose = (o: Partial<Pose>): Pose => ({
             sitH: 0,
             lean: 0,
-            aL: [d(6), d(12), d(18)],
-            aR: [d(6), d(12), d(18)],
+            twist: 0,
+            hx: 0,
+            hy: 0,
+            hz: 0,
+            aL: [d(8), d(10), d(18)],
+            aR: [d(8), d(10), d(18)],
             lL: [0, d(2), 0],
             lR: [0, d(2), 0],
             ...o,
           });
 
           export const POSE: Record<string, Pose> = {
-            stand: base({}),
-            hold: base({lean: d(3)}),
-            sit: base({
+            stand: basePose({aL: [d(6), d(9), d(16)], aR: [d(6), d(9), d(16)]}),
+            confident: basePose({lean: d(-3), hx: d(-4), aL: [d(10), d(14), d(22)], aR: [d(10), d(14), d(22)]}),
+            sit: basePose({
               sitH: 1,
-              aL: [d(30), d(10), d(75)],
-              aR: [d(30), d(10), d(75)],
-              lL: [d(90), d(3), d(90)],
-              lR: [d(90), d(3), d(90)],
+              lean: d(6),
+              aL: [d(34), d(12), d(78)],
+              aR: [d(34), d(12), d(78)],
+              lL: [d(92), d(4), d(92)],
+              lR: [d(92), d(4), d(92)],
             }),
-            cheer: base({aL: [d(10), d(150), d(10)], aR: [d(10), d(150), d(10)]}),
-            wave: base({aR: [d(10), d(150), d(70)]}),
+            sitBack: basePose({
+              sitH: 1,
+              lean: d(-10),
+              hx: d(-6),
+              aL: [d(28), d(18), d(65)],
+              aR: [d(28), d(18), d(65)],
+              lL: [d(88), d(6), d(84)],
+              lR: [d(88), d(6), d(84)],
+            }),
+            stress: basePose({
+              sitH: 1,
+              lean: d(16),
+              hx: d(14),
+              aL: [d(50), d(14), d(90)],
+              aR: [d(50), d(14), d(90)],
+              lL: [d(92), d(5), d(92)],
+              lR: [d(92), d(5), d(92)],
+            }),
           };
 
-          const D = {
-            headR: 0.14, SY: 1.1, torsoW: 0.40, torsoH: 0.50, torsoD: 0.24,
-            shX: 0.22, arm1: 0.30, arm2: 0.27, hand: 0.052,
-            thigh: 0.45, shin: 0.43, ankle: 0.06, hipX: 0.10,
-            rL1: 0.078, rL2: 0.058, foot: [0.11, 0.08, 0.27] as V3,
-            neckL: 0.08, rN: 0.052, pelW: 0.36, pelH: 0.2, seat: 0.485,
-          };
-
-          const Bone: React.FC<{a: THREE.Vector3; b: THREE.Vector3; r: number; c: string; metal?: number}> = ({
-            a, b, r, c, metal = 0,
-          }) => {
-            const len = Math.max(0.001, a.distanceTo(b));
-            const q = new THREE.Quaternion().setFromUnitVectors(
-              new THREE.Vector3(0, 1, 0),
-              b.clone().sub(a).normalize()
-            );
-            return (
-              <mesh
-                position={a.clone().add(b).multiplyScalar(0.5).toArray() as V3}
-                quaternion={q}
-                material={MAT(c, {roughness: 0.6 - metal * 0.2, metalness: metal})}
-                castShadow
-              >
-                <capsuleGeometry args={[r, len, 8, 16]} />
-              </mesh>
-            );
-          };
-
-          const Joint: React.FC<{p: THREE.Vector3; r: number; c: string}> = ({p, r, c}) => (
-            <mesh position={p.toArray() as V3} material={MAT(c, {roughness: 0.65})} castShadow>
-              <sphereGeometry args={[r * 1.1, 18, 14]} />
-            </mesh>
-          );
-
-          const faceCache = new Map<string, THREE.CanvasTexture>();
-          const useFace = (id: string, skin: string, expr: string) => {
-            const key = `${id}_${skin}_${expr}`;
-            const cached = faceCache.get(key);
-            if (cached) return cached;
-            const cv = document.createElement('canvas');
-            cv.width = 512;
-            cv.height = 512;
-            const c = cv.getContext('2d')!;
-            c.fillStyle = skin;
-            c.fillRect(0, 0, 512, 512);
-            const cx = 256, ey = 200, my = 340;
-            c.strokeStyle = '#2a1a16';
-            c.fillStyle = '#2a1a16';
-            c.lineWidth = 8;
-            const eye = (x: number, mode: string) => {
-              if (mode === 'happy') {
-                c.beginPath(); c.arc(x, ey + 8, 26, Math.PI * 1.1, Math.PI * 1.9); c.stroke();
-              } else if (mode === 'sleepy') {
-                c.beginPath(); c.moveTo(x - 26, ey); c.lineTo(x + 26, ey); c.stroke();
-              } else {
-                c.fillStyle = '#fff'; c.beginPath(); c.ellipse(x, ey, 30, 22, 0, 0, 6.3); c.fill();
-                c.fillStyle = '#2a1a10'; c.beginPath(); c.arc(x, ey, 14, 0, 6.3); c.fill();
-                c.fillStyle = '#000'; c.beginPath(); c.arc(x, ey, 7, 0, 6.3); c.fill();
-                c.fillStyle = '#fff'; c.beginPath(); c.arc(x - 6, ey - 6, 3, 0, 6.3); c.fill();
-              }
+          export const mixPose = (a: Pose, b: Pose, t: number): Pose => {
+            const c = clamp(t);
+            return {
+              sitH: lerp(a.sitH, b.sitH, c),
+              lean: lerp(a.lean, b.lean, c),
+              twist: lerp(a.twist || 0, b.twist || 0, c),
+              hx: lerp(a.hx, b.hx, c),
+              hy: lerp(a.hy, b.hy, c),
+              hz: lerp(a.hz, b.hz, c),
+              aL: [lerp(a.aL[0], b.aL[0], c), lerp(a.aL[1], b.aL[1], c), lerp(a.aL[2], b.aL[2], c)],
+              aR: [lerp(a.aR[0], b.aR[0], c), lerp(a.aR[1], b.aR[1], c), lerp(a.aR[2], b.aR[2], c)],
+              lL: [lerp(a.lL[0], b.lL[0], c), lerp(a.lL[1], b.lL[1], c), lerp(a.lL[2], b.lL[2], c)],
+              lR: [lerp(a.lR[0], b.lR[0], c), lerp(a.lR[1], b.lR[1], c), lerp(a.lR[2], b.lR[2], c)],
             };
-            if (expr === 'happy') {
-              eye(cx - 70, 'happy'); eye(cx + 70, 'happy');
-              c.beginPath(); c.arc(cx, my - 10, 50, 0.2, Math.PI - 0.2); c.stroke();
-            } else if (expr === 'shock') {
-              eye(cx - 70, 'wide'); eye(cx + 70, 'wide');
-              c.beginPath(); c.ellipse(cx, my, 22, 32, 0, 0, 6.3); c.fillStyle = '#3a1218'; c.fill();
-            } else if (expr === 'think') {
-              eye(cx - 70, 'sleepy'); eye(cx + 70, 'dot');
-              c.beginPath(); c.moveTo(cx - 30, my + 8); c.lineTo(cx + 30, my + 8); c.stroke();
-            } else {
-              eye(cx - 70, 'dot'); eye(cx + 70, 'dot');
-              c.beginPath(); c.arc(cx, my - 10, 40, 0.15, Math.PI - 0.15); c.stroke();
+          };
+
+          // Proporsi anatomi manusia realistis (~1.78m)
+          const D = {
+            headR: 0.112,
+            torsoH: 0.50,
+            shX: 0.215,
+            arm1: 0.295,
+            arm2: 0.265,
+            thigh: 0.445,
+            shin: 0.43,
+            ankle: 0.068,
+            hipX: 0.098,
+            neckL: 0.088,
+            seat: 0.48,
+          };
+
+          const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+
+          function ik2(S: THREE.Vector3, W0: THREE.Vector3, L1: number, L2: number, pole: THREE.Vector3) {
+            const dv = W0.clone().sub(S);
+            let dist = dv.length();
+            const dMax = L1 + L2 - 0.002;
+            const W = W0.clone();
+            if (dist > dMax) {
+              W.copy(S).add(dv.multiplyScalar(dMax / dist));
+              dist = dMax;
             }
-            const tx = new THREE.CanvasTexture(cv);
-            tx.colorSpace = THREE.SRGBColorSpace;
-            faceCache.set(key, tx);
-            return tx;
+            dist = Math.max(dist, Math.abs(L1 - L2) + 0.002);
+            const dir = W.clone().sub(S).normalize();
+            const a = (L1 * L1 - L2 * L2 + dist * dist) / (2 * dist);
+            const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+            const mid = S.clone().add(dir.clone().multiplyScalar(a));
+            const pp = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir)));
+            if (pp.lengthSq() < 1e-6) pp.set(0, 0, 1);
+            pp.normalize();
+            return {E: mid.add(pp.multiplyScalar(h)), W};
+          }
+
+          function fkArm(S: THREE.Vector3, side: number, a: Arm) {
+            const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-a[0], 0, side * a[1], 'XYZ'));
+            const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-a[2], 0, 0, 'XYZ'));
+            const E = S.clone().add(V(0, -1, 0).applyQuaternion(q1).multiplyScalar(D.arm1));
+            const W = E.clone().add(V(0, -1, 0).applyQuaternion(q2).applyQuaternion(q1).multiplyScalar(D.arm2));
+            return {E, W};
+          }
+
+          function fkLeg(H: THREE.Vector3, side: number, l: Arm) {
+            const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-l[0], 0, side * l[1], 'XYZ'));
+            const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(l[2], 0, 0, 'XYZ'));
+            const K = H.clone().add(V(0, -1, 0).applyQuaternion(q1).multiplyScalar(D.thigh));
+            const A = K.clone().add(V(0, -1, 0).applyQuaternion(q2).applyQuaternion(q1).multiplyScalar(D.shin));
+            return {K, A};
+          }
+
+          // Segmen limb anatomis berlekuk menggunakan LatheGeometry (bukan tabung/stickman!)
+          const SculptedLimb: React.FC<{
+            a: THREE.Vector3;
+            b: THREE.Vector3;
+            profileKey: string;
+            profile: [number, number][];
+            mat: THREE.Material;
+          }> = ({a, b, profileKey, profile, mat}) => {
+            const dv = b.clone().sub(a);
+            const len = Math.max(0.01, dv.length());
+            const q = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), dv.clone().normalize());
+            const geo = useMemo(() => G.lathe(profileKey, profile, 22), [profileKey, profile]);
+            return (
+              <mesh position={a.toArray() as V3} quaternion={q} scale={[1, len, 1]} geometry={geo} material={mat} castShadow receiveShadow />
+            );
+          };
+
+          const UPPER_ARM_PROF: [number, number][] = [
+            [0.056, 0.0], [0.062, 0.14], [0.058, 0.45], [0.050, 0.78], [0.044, 1.0],
+          ];
+          const FOREARM_PROF: [number, number][] = [
+            [0.045, 0.0], [0.048, 0.22], [0.041, 0.6], [0.032, 0.92], [0.030, 1.0],
+          ];
+          const THIGH_PROF: [number, number][] = [
+            [0.092, 0.0], [0.096, 0.2], [0.086, 0.55], [0.072, 0.86], [0.064, 1.0],
+          ];
+          const SHIN_PROF: [number, number][] = [
+            [0.064, 0.0], [0.072, 0.28], [0.062, 0.62], [0.048, 0.9], [0.046, 1.0],
+          ];
+          const TORSO_PROF: [number, number][] = [
+            [0.145, 0.0], [0.155, 0.16], [0.165, 0.42], [0.198, 0.74], [0.205, 0.9], [0.145, 0.98], [0.072, 1.0],
+          ];
+          const NECK_PROF: [number, number][] = [
+            [0.068, 0.0], [0.054, 0.35], [0.051, 0.72], [0.055, 1.0],
+          ];
+
+          // Tangan 3D anatomis lengkap dengan telapak + 5 jari beruas
+          const SculptedHand: React.FC<{
+            pos: THREE.Vector3;
+            from: THREE.Vector3;
+            side: number;
+            skinMat: THREE.Material;
+            pose?: 'relax' | 'type' | 'open' | 'point';
+          }> = ({pos, from, side, skinMat, pose = 'relax'}) => {
+            const dir = pos.clone().sub(from).normalize();
+            const q = new THREE.Quaternion().setFromUnitVectors(V(0, -1, 0), dir);
+            const curl = pose === 'type' ? 0.45 : pose === 'open' ? 0.12 : 0.32;
+            return (
+              <group position={pos.toArray() as V3} quaternion={q}>
+                {/* Palm */}
+                <mesh position={[0, -0.042, 0]} geometry={G.rbox(0.074, 0.078, 0.026, 0.011, 3)} material={skinMat} castShadow />
+                {/* Thumb */}
+                <group position={[side * -0.036, -0.036, 0.01]} rotation={[0.25, 0, side * -0.52]}>
+                  <mesh position={[0, -0.018, 0]} geometry={G.cap(0.0095, 0.022, 10)} material={skinMat} castShadow />
+                  <mesh position={[0, -0.04, 0.005]} rotation={[0.3, 0, 0]} geometry={G.cap(0.0085, 0.018, 10)} material={skinMat} castShadow />
+                </group>
+                {/* 4 Fingers */}
+                {[-0.026, -0.009, 0.009, 0.026].map((fx, i) => {
+                  const fl = [0.038, 0.044, 0.041, 0.033][i];
+                  const c1 = pose === 'point' && i === 0 ? 0.05 : curl + i * 0.04;
+                  return (
+                    <group key={i} position={[fx, -0.076, 0]} rotation={[c1, 0, 0]}>
+                      <mesh position={[0, -fl * 0.48, 0]} geometry={G.cap(0.0078, fl * 0.65, 8)} material={skinMat} castShadow />
+                      <group position={[0, -fl * 0.92, 0]} rotation={[c1 * 0.85, 0, 0]}>
+                        <mesh position={[0, -fl * 0.35, 0]} geometry={G.cap(0.0068, fl * 0.5, 8)} material={skinMat} castShadow />
+                      </group>
+                    </group>
+                  );
+                })}
+              </group>
+            );
+          };
+
+          // Sepatu Sneaker 3D Multi-Part
+          const Sneaker: React.FC<{ankle: THREE.Vector3; side: number}> = ({ankle, side}) => {
+            const upperMat = MAT('#1d2333', {roughness: 0.62});
+            const soleMat = MAT('#eef2f8', {roughness: 0.42, clearcoat: 0.15});
+            const accentMat = MAT('#38d9ff', {roughness: 0.35, emissive: '#1888aa', emissiveIntensity: 0.15});
+            return (
+              <group position={[ankle.x, Math.max(0.005, ankle.y - D.ankle), ankle.z + 0.042]}>
+                {/* Midsole */}
+                <mesh position={[0, 0.018, 0]} geometry={G.rbox(0.104, 0.032, 0.275, 0.012, 3)} material={soleMat} castShadow receiveShadow />
+                {/* Accent heel stabilizer */}
+                <mesh position={[0, 0.032, -0.105]} geometry={G.rbox(0.106, 0.022, 0.058, 0.008, 2)} material={accentMat} />
+                {/* Upper body */}
+                <mesh position={[0, 0.054, -0.015]} geometry={G.rbox(0.096, 0.062, 0.215, 0.022, 3)} material={upperMat} castShadow />
+                {/* Sculpted toe box */}
+                <mesh position={[0, 0.044, 0.088]} scale={[0.98, 0.68, 1.15]} geometry={G.sph(0.048, 18, 14)} material={upperMat} castShadow />
+                {/* Laces */}
+                {[0.01, 0.032, 0.054].map((lz, i) => (
+                  <mesh key={i} position={[0, 0.084 - i * 0.008, lz]} rotation={[0, 0, side * 0.08]} geometry={G.rbox(0.054, 0.007, 0.01, 0.003, 2)} material={soleMat} />
+                ))}
+              </group>
+            );
+          };
+
+          // Rambut 3D Berlapis & Bergelombang (TubeGeometry strands, bukan helm bola!)
+          const SculptedHair: React.FC<{color: string}> = ({color}) => {
+            const hairMat = MAT(color, {roughness: 0.52, metalness: 0.08, phys: true, sheen: 0.65, sheenColor: '#8fa4cc'});
+            const strands = useMemo(() => {
+              const specs: [V3[], number][] = [
+                // Sweep top-front pompadour / modern textured waves
+                [[[-0.07, 0.095, -0.05], [-0.04, 0.132, 0.01], [0.01, 0.125, 0.082], [0.065, 0.088, 0.105]], 0.028],
+                [[[-0.03, 0.105, -0.07], [0.0, 0.142, 0.0], [0.04, 0.132, 0.075], [0.088, 0.082, 0.088]], 0.030],
+                [[[0.02, 0.105, -0.07], [0.045, 0.138, -0.005], [0.075, 0.118, 0.062], [0.102, 0.068, 0.068]], 0.027],
+                [[[-0.085, 0.082, -0.03], [-0.065, 0.118, 0.035], [-0.022, 0.112, 0.096], [0.025, 0.082, 0.112]], 0.025],
+                // Side & crown volume
+                [[[-0.092, 0.055, -0.06], [-0.095, 0.092, 0.01], [-0.078, 0.088, 0.072]], 0.024],
+                [[[0.085, 0.06, -0.055], [0.095, 0.095, 0.01], [0.084, 0.085, 0.065]], 0.024],
+                // Back crown taper locks
+                [[[-0.055, 0.105, -0.02], [-0.062, 0.06, -0.105], [-0.052, -0.015, -0.102]], 0.029],
+                [[[0.0, 0.112, -0.03], [0.0, 0.062, -0.115], [0.0, -0.025, -0.105]], 0.032],
+                [[[0.055, 0.105, -0.02], [0.062, 0.06, -0.105], [0.052, -0.015, -0.102]], 0.029],
+              ];
+              return specs.map(([pts, r], i) =>
+                T3.BufferGeometry
+                  ? new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => V(...p))), 16, r, 10, false)
+                  : G.sph(0.03)
+              );
+            }, []);
+
+            return (
+              <group>
+                {/* Base tapered undercut cap */}
+                <mesh position={[0, 0.022, -0.014]} scale={[1.03, 1.04, 1.05]} material={hairMat} castShadow>
+                  <sphereGeometry args={[0.108, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.56]} />
+                </mesh>
+                {strands.map((geo, i) => (
+                  <mesh key={i} geometry={geo} material={hairMat} castShadow />
+                ))}
+              </group>
+            );
+          };
+
+          export type Expr = 'neutral' | 'stress' | 'shock' | 'focus' | 'smile' | 'confident';
+
+          // Kepala 3D Kompleks: rahang, tulang pipi, hidung 3D, telinga 3D, bola mata + kelopak, alis 3D, bibir 3D
+          const SculptedHead: React.FC<{
+            skin: string;
+            hairCol: string;
+            expr: Expr;
+            look?: [number, number];
+            t: number;
+          }> = ({skin, hairCol, expr, look = [0, 0], t}) => {
+            const skinMat = MAT(skin, {roughness: 0.48, phys: true, sheen: 0.35, sheenColor: '#ffd4be', clearcoat: 0.06});
+            const lipMat = MAT('#c4746a', {roughness: 0.42, phys: true, clearcoat: 0.18});
+            const browMat = MAT(hairCol, {roughness: 0.72});
+            const eyeMat = useMemo(
+              () => new THREE.MeshPhysicalMaterial({map: irisTex('#4a3120'), roughness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.05}),
+              []
+            );
+
+            // Blink alami
+            const blinkCycle = (t * 0.32) % 1;
+            const blink = blinkCycle > 0.95 ? Math.sin(((blinkCycle - 0.95) / 0.05) * Math.PI) : 0;
+
+            const browTilt = expr === 'stress' ? 0.28 : expr === 'shock' ? -0.18 : expr === 'focus' ? -0.22 : expr === 'confident' ? -0.06 : 0.04;
+            const browY = expr === 'shock' ? 0.048 : expr === 'focus' ? 0.034 : 0.041;
+            const lidClose = clamp(blink + (expr === 'focus' ? 0.25 : expr === 'stress' ? 0.32 : expr === 'smile' ? 0.18 : 0), 0, 0.95);
+            const mouthOpen = expr === 'shock' ? 0.022 : expr === 'stress' ? 0.007 : 0.002;
+            const smileCurve = expr === 'smile' || expr === 'confident' ? 0.012 : expr === 'stress' ? -0.008 : 0;
+
+            return (
+              <group>
+                {/* Upper cranium */}
+                <mesh position={[0, 0.018, -0.006]} scale={[0.96, 1.08, 1.04]} geometry={G.sph(0.106, 36, 28)} material={skinMat} castShadow receiveShadow />
+                {/* Tapered jaw & chin */}
+                <mesh position={[0, -0.048, 0.016]} scale={[0.78, 0.82, 0.86]} geometry={G.sph(0.088, 28, 22)} material={skinMat} castShadow />
+                <mesh position={[0, -0.098, 0.044]} scale={[0.95, 0.62, 0.85]} geometry={G.sph(0.036, 18, 14)} material={skinMat} />
+                {/* Cheekbones */}
+                {[-1, 1].map((sx) => (
+                  <mesh key={sx} position={[sx * 0.064, -0.016, 0.062]} scale={[0.9, 0.72, 0.78]} geometry={G.sph(0.042, 18, 14)} material={skinMat} />
+                ))}
+                {/* 3D Sculpted Ears */}
+                {[-1, 1].map((sx) => (
+                  <group key={sx} position={[sx * 0.102, -0.006, -0.006]} rotation={[0, sx * 0.22, sx * -0.1]}>
+                    <mesh scale={[0.42, 1.05, 0.72]} geometry={G.sph(0.026, 16, 14)} material={skinMat} castShadow />
+                    <mesh position={[0, -0.016, 0.004]} scale={[0.45, 0.6, 0.6]} geometry={G.sph(0.013, 12, 10)} material={skinMat} />
+                  </group>
+                ))}
+                {/* 3D Sculpted Nose (bridge + tip + nostrils) */}
+                <group position={[0, -0.012, 0.098]}>
+                  <mesh position={[0, 0.012, 0.002]} rotation={[-0.28, 0, 0]} geometry={G.cap(0.011, 0.028, 12)} material={skinMat} castShadow />
+                  <mesh position={[0, -0.008, 0.014]} scale={[1.05, 0.82, 0.95]} geometry={G.sph(0.0145, 16, 14)} material={skinMat} castShadow />
+                  {[-1, 1].map((sx) => (
+                    <mesh key={sx} position={[sx * 0.011, -0.012, 0.007]} scale={[0.85, 0.65, 0.8]} geometry={G.sph(0.009, 12, 10)} material={skinMat} />
+                  ))}
+                </group>
+                {/* 3D Eyes + Eyelids + Eyebrows */}
+                {[-1, 1].map((sx) => (
+                  <group key={sx} position={[sx * 0.039, 0.012, 0.084]}>
+                    {/* Eyeball */}
+                    <mesh rotation={[-look[1] * 0.22, look[0] * 0.28, 0]} geometry={G.sph(0.0185, 22, 18)} material={eyeMat} />
+                    {/* Upper eyelid */}
+                    <mesh position={[0, 0.005 - lidClose * 0.006, 0.002]} rotation={[0.18 + lidClose * 0.65, 0, 0]} material={skinMat}>
+                      <sphereGeometry args={[0.0205, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54]} />
+                    </mesh>
+                    {/* Lower eyelid */}
+                    <mesh position={[0, -0.008, 0.001]} rotation={[Math.PI - 0.32, 0, 0]} material={skinMat}>
+                      <sphereGeometry args={[0.0202, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.34]} />
+                    </mesh>
+                    {/* 3D Sculpted Eyebrow */}
+                    <mesh
+                      position={[sx * 0.003, browY - 0.012, 0.015]}
+                      rotation={[0.05, sx * -0.18, sx * browTilt]}
+                      geometry={G.rbox(0.038, 0.0095, 0.011, 0.004, 2)}
+                      material={browMat}
+                      castShadow
+                    />
+                  </group>
+                ))}
+                {/* 3D Sculpted Mouth & Lips */}
+                <group position={[0, -0.056, 0.086]}>
+                  {mouthOpen > 0.005 && (
+                    <mesh position={[0, -mouthOpen * 0.35, -0.003]} scale={[1.1, mouthOpen / 0.015, 0.6]} geometry={G.sph(0.018, 16, 12)} material={MAT('#2b0f14', {roughness: 0.8})} />
+                  )}
+                  {/* Upper lip */}
+                  <mesh position={[0, 0.004 + smileCurve * 0.2, 0.005]} rotation={[0, 0, 0]} scale={[1.55, 0.42, 0.65]} geometry={G.sph(0.015, 18, 12)} material={lipMat} />
+                  {/* Lower lip */}
+                  <mesh position={[0, -0.005 - mouthOpen * 0.75 + smileCurve * 0.15, 0.004]} scale={[1.38, 0.48, 0.65]} geometry={G.sph(0.0145, 18, 12)} material={lipMat} />
+                  {/* Mouth corners for smile/frown */}
+                  {[-1, 1].map((sx) => (
+                    <mesh key={sx} position={[sx * 0.022, smileCurve * 0.65, -0.001]} scale={[0.8, 0.5, 0.6]} geometry={G.sph(0.007, 10, 8)} material={lipMat} />
+                  ))}
+                </group>
+                {/* Layered 3D Hair */}
+                <SculptedHair color={hairCol} />
+              </group>
+            );
           };
 
           export type CharP = {
-            id: string; pos: V3; rotY?: number; pose?: Pose;
-            top?: string; pants?: string; skin?: string; hair?: string;
-            expr?: 'neutral' | 'happy' | 'shock' | 'think';
-            t?: number; wL?: V3; wR?: V3; fL?: V3; fR?: V3;
+            pos: V3;
+            rotY?: number;
+            pose?: Pose;
+            skin?: string;
+            jacket?: string;
+            shirt?: string;
+            pants?: string;
+            hairCol?: string;
+            expr?: Expr;
+            look?: [number, number];
+            t?: number;
+            wL?: V3;
+            wR?: V3;
+            fL?: V3;
+            fR?: V3;
+            handL?: 'relax' | 'type' | 'open' | 'point';
+            handR?: 'relax' | 'type' | 'open' | 'point';
+            pole?: 'down' | 'out';
           };
 
           export const Character: React.FC<CharP> = (p) => {
             const t = p.t || 0;
             const pose = p.pose || POSE.stand;
-            const skin = p.skin || '#e8b98f';
-            const top = p.top || '#e08a5a';
-            const pants = p.pants || '#2c3550';
-            const hair = p.hair || '#2a1d18';
-            const face = useFace(p.id, skin, p.expr || 'neutral');
-            const stand = D.thigh + D.shin + D.ankle;
-            const hip = pose.sitH > 0.5 ? D.seat : stand + Math.sin(t * 1.8) * 0.006;
-            const lean = pose.lean;
-            const P = new THREE.Vector3(0, hip, 0);
-            const rot = new THREE.Euler(-lean, 0, 0);
-            const toLocal = (v: THREE.Vector3) => v.clone().applyEuler(rot).add(P);
-            const shY = 0.07 + D.torsoH - 0.05;
-            const neckBase = 0.07 + D.torsoH;
-            const headC = neckBase + D.neckL + D.headR * D.SY * 0.88;
-            const sL = toLocal(new THREE.Vector3(-D.shX, shY, 0));
-            const sR = toLocal(new THREE.Vector3(D.shX, shY, 0));
+            const skin = p.skin || '#e4b38f';
+            const jacket = p.jacket || '#232c42';
+            const shirt = p.shirt || '#e8edf7';
+            const pants = p.pants || '#191f2e';
+            const hairCol = p.hairCol || '#1d1921';
 
-            const ik = (S: THREE.Vector3, W: THREE.Vector3, L1: number, L2: number, pole: THREE.Vector3) => {
-              const dv = W.clone().sub(S);
-              let dist = dv.length();
-              const dMax = L1 + L2 - 0.001;
-              const Wc = W.clone();
-              if (dist > dMax) {
-                Wc.copy(S).add(dv.multiplyScalar(dMax / dist));
-                dist = dMax;
+            const skinMat = MAT(skin, {roughness: 0.48, phys: true, sheen: 0.32, sheenColor: '#ffd4be'});
+            const jacketMat = useMemo(() => MAT(jacket, {map: fabricTex(jacket), roughness: 0.74, phys: true, sheen: 0.22}), [jacket]);
+            const shirtMat = useMemo(() => MAT(shirt, {map: fabricTex(shirt), roughness: 0.8}), [shirt]);
+            const pantsMat = useMemo(() => MAT(pants, {map: fabricTex(pants), roughness: 0.78}), [pants]);
+            const metalMat = MAT('#cfd8e8', {roughness: 0.25, metalness: 0.88});
+
+            const breath = Math.sin(t * 2.1) * 0.004;
+            const standY = D.thigh + D.shin + D.ankle;
+            const hipY = lerp(standY, D.seat, pose.sitH) + breath * 0.5;
+            const P = V(0, hipY, 0);
+            const qT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-pose.lean, pose.twist || 0, 0, 'YXZ'));
+            const toChar = (v: THREE.Vector3) => v.clone().applyQuaternion(qT).add(P);
+
+            const shY = 0.06 + D.torsoH - 0.055;
+            const neckBase = 0.06 + D.torsoH;
+            const neckTop = neckBase + D.neckL;
+
+            const sL = toChar(V(-D.shX, shY, 0));
+            const sR = toChar(V(D.shX, shY, 0));
+            const poleK = p.pole || 'down';
+            const armOf = (S: THREE.Vector3, side: number, a: Arm, tg?: V3) =>
+              tg
+                ? ik2(S, V(...tg), D.arm1, D.arm2, poleK === 'out' ? V(side * 1, 0.15, -0.25) : V(side * 0.65, -0.7, -0.45))
+                : fkArm(S, side, a);
+
+            const aL = armOf(sL, -1, pose.aL, p.wL);
+            const aR = armOf(sR, 1, pose.aR, p.wR);
+
+            const hL = V(-D.hipX, hipY - 0.02, 0);
+            const hR = V(D.hipX, hipY - 0.02, 0);
+            const legOf = (H: THREE.Vector3, side: number, l: Arm, tg?: V3) => {
+              if (tg) {
+                const r = ik2(H, V(...tg), D.thigh, D.shin, V(0, 1, 0.5));
+                return {K: r.E, A: r.W};
               }
-              const dir = Wc.clone().sub(S).normalize();
-              const a = (L1 * L1 - L2 * L2 + dist * dist) / (2 * dist);
-              const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
-              const mid = S.clone().add(dir.clone().multiplyScalar(a));
-              const pp = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
-              return {E: mid.add(pp.multiplyScalar(h)), W: Wc};
+              return fkLeg(H, side, l);
             };
+            const lL = legOf(hL, -1, pose.lL, p.fL);
+            const lR = legOf(hR, 1, pose.lR, p.fR);
 
-            const fkA = (S: THREE.Vector3, side: number, a: Arm) => {
-              const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-a[0], 0, side * a[1]));
-              const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-a[2], 0, 0));
-              const E = S.clone().add(new THREE.Vector3(0, -1, 0).applyQuaternion(q1).multiplyScalar(D.arm1));
-              const W = E.clone().add(new THREE.Vector3(0, -1, 0).applyQuaternion(q2).applyQuaternion(q1).multiplyScalar(D.arm2));
-              return {E, W};
-            };
-
-            const fkL = (H: THREE.Vector3, side: number, l: Arm) => {
-              const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-l[0], 0, side * l[1]));
-              const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(l[2], 0, 0));
-              const E = H.clone().add(new THREE.Vector3(0, -1, 0).applyQuaternion(q1).multiplyScalar(D.thigh));
-              const W = E.clone().add(new THREE.Vector3(0, -1, 0).applyQuaternion(q2).applyQuaternion(q1).multiplyScalar(D.shin));
-              return {E, W};
-            };
-
-            const defL = toLocal(new THREE.Vector3(-D.shX - 0.08, hip - 0.15, 0.06));
-            const defR = toLocal(new THREE.Vector3(D.shX + 0.08, hip - 0.15, 0.06));
-            const aL = p.wL
-              ? ik(sL, new THREE.Vector3(...p.wL), D.arm1, D.arm2, new THREE.Vector3(-1, 0.1, -0.3))
-              : pose.sitH
-                ? fkA(sL, -1, pose.aL)
-                : ik(sL, defL, D.arm1, D.arm2, new THREE.Vector3(-1, 0.1, -0.3));
-            const aR = p.wR
-              ? ik(sR, new THREE.Vector3(...p.wR), D.arm1, D.arm2, new THREE.Vector3(1, 0.1, -0.3))
-              : pose.sitH
-                ? fkA(sR, 1, pose.aR)
-                : ik(sR, defR, D.arm1, D.arm2, new THREE.Vector3(1, 0.1, -0.3));
-
-            const hL = new THREE.Vector3(-D.hipX, hip - 0.02, 0);
-            const hR = new THREE.Vector3(D.hipX, hip - 0.02, 0);
-            const clampF = (v?: V3) => (v ? new THREE.Vector3(v[0], Math.max(v[1], D.ankle + 0.02), v[2]) : null);
-            const fL = clampF(p.fL);
-            const fR = clampF(p.fR);
-            const lL = fL ? ik(hL, fL, D.thigh, D.shin, new THREE.Vector3(0, 1, 0.4)) : fkL(hL, -1, pose.lL);
-            const lR = fR ? ik(hR, fR, D.thigh, D.shin, new THREE.Vector3(0, 1, 0.4)) : fkL(hR, 1, pose.lR);
+            const torsoGeo = useMemo(() => G.lathe('torso_human', TORSO_PROF, 32), []);
+            const neckGeo = useMemo(() => G.lathe('neck_human', NECK_PROF, 22), []);
 
             return (
               <group position={p.pos} rotation={[0, p.rotY || 0, 0]}>
-                <Joint p={hL} r={D.rL1} c={pants} />
-                <Joint p={hR} r={D.rL1} c={pants} />
-                <Bone a={hL} b={lL.E} r={D.rL1} c={pants} />
-                <Joint p={lL.E} r={D.rL1 * 0.95} c={pants} />
-                <Bone a={lL.E} b={lL.W} r={D.rL2} c={pants} />
-                <Bone a={hR} b={lR.E} r={D.rL1} c={pants} />
-                <Joint p={lR.E} r={D.rL1 * 0.95} c={pants} />
-                <Bone a={lR.E} b={lR.W} r={D.rL2} c={pants} />
-                {[lL.W, lR.W].map((A, i) => (
+                {/* Sculpted Legs */}
+                <mesh position={hL.toArray() as V3} geometry={G.sph(0.092, 18, 14)} material={pantsMat} castShadow />
+                <mesh position={hR.toArray() as V3} geometry={G.sph(0.092, 18, 14)} material={pantsMat} castShadow />
+                <SculptedLimb a={hL} b={lL.K} profileKey="thigh" profile={THIGH_PROF} mat={pantsMat} />
+                <mesh position={lL.K.toArray() as V3} geometry={G.sph(0.066, 16, 14)} material={pantsMat} castShadow />
+                <SculptedLimb a={lL.K} b={lL.A} profileKey="shin" profile={SHIN_PROF} mat={pantsMat} />
+                <Sneaker ankle={lL.A} side={-1} />
+
+                <SculptedLimb a={hR} b={lR.K} profileKey="thigh" profile={THIGH_PROF} mat={pantsMat} />
+                <mesh position={lR.K.toArray() as V3} geometry={G.sph(0.066, 16, 14)} material={pantsMat} castShadow />
+                <SculptedLimb a={lR.K} b={lR.A} profileKey="shin" profile={SHIN_PROF} mat={pantsMat} />
+                <Sneaker ankle={lR.A} side={1} />
+
+                {/* Pelvis + Belt + Sculpted Torso + Head */}
+                <group position={P.toArray() as V3} quaternion={qT}>
+                  {/* Pelvis */}
+                  <mesh position={[0, -0.01, 0]} scale={[1.02, 0.78, 0.74]} geometry={G.rbox(0.35, 0.22, 0.26, 0.08, 4)} material={pantsMat} castShadow />
+                  {/* Leather belt + metallic buckle */}
+                  <mesh position={[0, 0.066, 0]} scale={[1.0, 1.0, 0.76]} geometry={G.cyl(0.168, 0.168, 0.032, 28)} material={MAT('#151218', {roughness: 0.42})} />
+                  <mesh position={[0, 0.066, 0.132]} geometry={G.rbox(0.048, 0.036, 0.012, 0.004, 2)} material={metalMat} />
+
+                  {/* Anatomically Sculpted Torso (Lathe scaled oval chest) */}
+                  <mesh position={[0, 0.055, 0]} scale={[1.04 + breath * 2, D.torsoH, 0.68 + breath * 2]} geometry={torsoGeo} material={jacketMat} castShadow receiveShadow />
+
+                  {/* Inner Crewneck T-Shirt V-Panel + Collar */}
+                  <mesh position={[0, 0.41, 0.095]} scale={[0.58, 0.85, 0.45]} geometry={G.rbox(0.21, 0.34, 0.12, 0.04, 3)} material={shirtMat} />
+                  {/* Sculpted Jacket Lapels / Zip Seams */}
+                  {[-1, 1].map((sx) => (
+                    <mesh
+                      key={sx}
+                      position={[sx * 0.068, 0.36, 0.122]}
+                      rotation={[0.06, sx * 0.18, sx * -0.14]}
+                      geometry={G.rbox(0.058, 0.38, 0.024, 0.009, 3)}
+                      material={jacketMat}
+                      castShadow
+                    />
+                  ))}
+                  {/* Structured Standing Jacket Collar */}
+                  <mesh position={[0, neckBase - 0.006, -0.012]} rotation={[0.12, 0, 0]} material={jacketMat} castShadow>
+                    <cylinderGeometry args={[0.096, 0.108, 0.065, 24, 1, true, Math.PI * 0.22, Math.PI * 1.56]} />
+                  </mesh>
+
+                  {/* Sculpted Neck */}
+                  <mesh position={[0, neckBase - 0.015, 0.004]} scale={[1, D.neckL + 0.035, 1]} geometry={neckGeo} material={skinMat} castShadow />
+
+                  {/* Complex Sculpted 3D Head */}
+                  <group position={[0, neckTop + D.headR * 0.78, 0.008]} rotation={[pose.hx, pose.hy, pose.hz]}>
+                    <SculptedHead skin={skin} hairCol={hairCol} expr={p.expr || 'neutral'} look={p.look} t={t} />
+                  </group>
+                </group>
+
+                {/* Sculpted Arms + Smartwatch + Articulated 3D Hands */}
+                <mesh position={sL.toArray() as V3} geometry={G.sph(0.066, 18, 14)} material={jacketMat} castShadow />
+                <SculptedLimb a={sL} b={aL.E} profileKey="uarm" profile={UPPER_ARM_PROF} mat={jacketMat} />
+                <mesh position={aL.E.toArray() as V3} geometry={G.sph(0.048, 16, 12)} material={jacketMat} castShadow />
+                <SculptedLimb a={aL.E} b={aL.W} profileKey="farm" profile={FOREARM_PROF} mat={jacketMat} />
+                {/* Smartwatch on Left Wrist */}
+                <group position={aL.W.clone().lerp(aL.E, 0.14).toArray() as V3}>
+                  <mesh geometry={G.cyl(0.036, 0.036, 0.018, 18)} material={MAT('#141722', {roughness: 0.3, metalness: 0.7})} />
+                  <mesh position={[0, 0, 0.032]} geometry={G.rbox(0.024, 0.028, 0.008, 0.004, 2)} material={MAT('#38d9ff', {emissive: '#38d9ff', emissiveIntensity: 0.8})} />
+                </group>
+                <SculptedHand pos={aL.W} from={aL.E} side={-1} skinMat={skinMat} pose={p.handL || 'relax'} />
+
+                <mesh position={sR.toArray() as V3} geometry={G.sph(0.066, 18, 14)} material={jacketMat} castShadow />
+                <SculptedLimb a={sR} b={aR.E} profileKey="uarm" profile={UPPER_ARM_PROF} mat={jacketMat} />
+                <mesh position={aR.E.toArray() as V3} geometry={G.sph(0.048, 16, 12)} material={jacketMat} castShadow />
+                <SculptedLimb a={aR.E} b={aR.W} profileKey="farm" profile={FOREARM_PROF} mat={jacketMat} />
+                <SculptedHand pos={aR.W} from={aR.E} side={1} skinMat={skinMat} pose={p.handR || 'relax'} />
+              </group>
+            );
+          };
+          EOF_FILE
+
+          cat > _reel/src/lib/Set.tsx <<'EOF_FILE'
+          import React, {useMemo} from 'react';
+          import * as THREE from 'three';
+          import {G, MAT, V3, rnd, cachedGeo} from './core';
+          import {woodTex, floorTex, concreteTex, glowTex, citySkyTex, screenTex, holoCardTex} from './textures';
+
+          export const Glow: React.FC<{p: V3; s: number; c: string; o?: number}> = ({p, s, c, o = 0.5}) => (
+            <sprite position={p} scale={[s, s, 1]}>
+              <spriteMaterial
+                map={glowTex()}
+                color={c}
+                transparent
+                opacity={o}
+                blending={THREE.AdditiveBlending}
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </sprite>
+          );
+
+          // Studio Loft Arsitektural Modern dengan Wood Slats, Neon Cove & Jendela Kota
+          export const LoftStudio: React.FC<{mood: 'chaos' | 'cool' | 'ai' | 'golden'}> = ({mood}) => {
+            const wallM = useMemo(() => MAT('#1f2334', {map: concreteTex('#1f2334', [4, 2]), roughness: 0.85}), []);
+            const floorM = useMemo(() => MAT('#252838', {map: floorTex([6, 6]), roughness: 0.42, metalness: 0.08}), []);
+            const slatM = useMemo(() => MAT('#6b442b', {map: woodTex('#6b442b', [1, 3]), roughness: 0.58}), []);
+            const frameM = MAT('#12151f', {roughness: 0.35, metalness: 0.72});
+            const accentCol = mood === 'chaos' ? '#ff3a5e' : mood === 'ai' ? '#38d9ff' : mood === 'golden' ? '#ffbe6b' : '#5e7bff';
+            const skyMood = mood === 'golden' ? 'golden' : mood === 'ai' ? 'sunset' : 'night';
+            const skyM = useMemo(() => new THREE.MeshBasicMaterial({map: citySkyTex(skyMood), toneMapped: false}), [skyMood]);
+
+            return (
+              <group>
+                {/* Wide-plank Studio Floor */}
+                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 3.2]} material={floorM} receiveShadow>
+                  <planeGeometry args={[10, 10]} />
+                </mesh>
+                {/* Ceiling + Industrial Track Beams */}
+                <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 3.4, 3.2]} material={MAT('#151826', {roughness: 0.9})}>
+                  <planeGeometry args={[10, 10]} />
+                </mesh>
+                {[-1.5, 1.5].map((x, i) => (
+                  <mesh key={i} position={[x, 3.3, 2.5]} geometry={G.box(0.14, 0.18, 8)} material={frameM} />
+                ))}
+
+                {/* Back Wall + Acoustic Wood Slat Feature Wall */}
+                <mesh position={[0, 1.7, -0.2]} material={wallM} receiveShadow>
+                  <planeGeometry args={[10, 3.6]} />
+                </mesh>
+                {/* Left & Right Walls */}
+                <mesh position={[-3.6, 1.7, 3.2]} rotation={[0, Math.PI / 2, 0]} material={wallM} receiveShadow>
+                  <planeGeometry args={[10, 3.6]} />
+                </mesh>
+                <mesh position={[3.6, 1.7, 3.2]} rotation={[0, -Math.PI / 2, 0]} material={wallM} receiveShadow>
+                  <planeGeometry args={[10, 3.6]} />
+                </mesh>
+
+                {/* Acoustic Wood Slats on Back Left Wall */}
+                {Array.from({length: 14}).map((_, i) => (
                   <mesh
                     key={i}
-                    position={[A.x, Math.max(A.y - 0.03, 0.02), A.z + 0.05]}
-                    material={MAT('#1a1825', {roughness: 0.4, clearcoat: 0.2})}
+                    position={[-2.9 + i * 0.13, 1.65, -0.14]}
+                    geometry={G.rbox(0.075, 3.1, 0.055, 0.01, 2)}
+                    material={slatM}
                     castShadow
-                  >
-                    <boxGeometry args={D.foot} />
-                  </mesh>
+                    receiveShadow
+                  />
                 ))}
-                <mesh position={[0, hip + D.pelH * 0.35, 0]} material={MAT(pants, {roughness: 0.7})} castShadow>
-                  <boxGeometry args={[D.pelW, D.pelH, D.torsoD * 0.95]} />
-                </mesh>
-                <group position={P.toArray() as V3} quaternion={new THREE.Quaternion().setFromEuler(rot)}>
-                  <mesh position={[0, 0.07 + D.torsoH / 2, 0]} material={MAT(top, {roughness: 0.5, clearcoat: 0.1})} castShadow receiveShadow>
-                    <boxGeometry args={[D.torsoW, D.torsoH, D.torsoD]} />
+                {/* Recessed Vertical LED Neon Accent Strips */}
+                {[-1.08, 1.95].map((x, i) => (
+                  <mesh
+                    key={i}
+                    position={[x, 1.7, -0.17]}
+                    geometry={G.rbox(0.032, 2.95, 0.025, 0.008, 2)}
+                    material={MAT(accentCol, {emissive: accentCol, emissiveIntensity: 2.2})}
+                  />
+                ))}
+                {/* Beveled Architectural Concrete Column */}
+                <mesh position={[-3.35, 1.7, 1.2]} geometry={G.rbox(0.45, 3.4, 0.45, 0.03, 3)} material={wallM} castShadow receiveShadow />
+
+                {/* Floor-to-Ceiling Industrial Loft Window (Back Right) */}
+                <group position={[0.45, 1.75, -0.12]}>
+                  <mesh position={[0, 0, -0.12]} material={skyM}>
+                    <planeGeometry args={[2.9, 2.75]} />
                   </mesh>
-                  <mesh position={[0, neckBase + D.neckL * 0.5, 0]} material={MAT(skin, {roughness: 0.7})} castShadow>
-                    <cylinderGeometry args={[D.rN, D.rN, D.neckL, 20]} />
-                  </mesh>
-                  <group position={[0, headC, 0]}>
-                    <mesh scale={[1, D.SY, 1]} castShadow>
-                      <sphereGeometry args={[D.headR, 40, 30]} />
-                      <meshPhysicalMaterial map={face} roughness={0.6} clearcoat={0.2} />
-                    </mesh>
-                    <mesh material={MAT(hair, {roughness: 0.85})} castShadow>
-                      <sphereGeometry args={[D.headR * 1.06, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.62]} />
-                    </mesh>
+                  {/* Window Mullion Frame */}
+                  <mesh position={[0, 1.38, 0]} geometry={G.box(3.0, 0.09, 0.12)} material={frameM} />
+                  <mesh position={[0, -1.38, 0]} geometry={G.box(3.0, 0.09, 0.12)} material={frameM} />
+                  {[-1.46, -0.48, 0.48, 1.46].map((wx, i) => (
+                    <mesh key={i} position={[wx, 0, 0]} geometry={G.box(0.07, 2.8, 0.11)} material={frameM} />
+                  ))}
+                  {[-0.45, 0.48].map((wy, i) => (
+                    <mesh key={i} position={[0, wy, 0]} geometry={G.box(2.96, 0.055, 0.09)} material={frameM} />
+                  ))}
+                </group>
+
+                {/* Baseboards */}
+                <mesh position={[0, 0.06, -0.16]} geometry={G.box(7.4, 0.12, 0.04)} material={frameM} />
+              </group>
+            );
+          };
+
+          // Three-Point Cinematic Studio Lighting
+          export const StudioLights: React.FC<{mood: 'chaos' | 'cool' | 'ai' | 'golden'}> = ({mood}) => {
+            const keyCol = mood === 'chaos' ? '#ff9ea8' : mood === 'ai' ? '#dff6ff' : mood === 'golden' ? '#ffd9a0' : '#cddcff';
+            const rimCol = mood === 'chaos' ? '#ff2a55' : mood === 'ai' ? '#38d9ff' : mood === 'golden' ? '#ff9a4a' : '#6c8cff';
+            const fillCol = mood === 'golden' ? '#7a8fc8' : '#3a4a8a';
+            return (
+              <>
+                <ambientLight intensity={mood === 'golden' ? 0.5 : 0.35} color="#a0b0d8" />
+                <hemisphereLight args={[keyCol, '#161826', mood === 'golden' ? 0.95 : 0.72]} />
+                <directionalLight
+                  position={[2.8, 4.4, 3.6]}
+                  intensity={mood === 'golden' ? 2.4 : 1.85}
+                  color={keyCol}
+                  castShadow
+                  shadow-mapSize={[2048, 2048]}
+                  shadow-camera-left={-4.5}
+                  shadow-camera-right={4.5}
+                  shadow-camera-top={4.5}
+                  shadow-camera-bottom={-4.5}
+                  shadow-bias={-0.0004}
+                  shadow-normalBias={0.025}
+                />
+                {/* Dramatic Rim Light */}
+                <pointLight position={[-1.8, 2.4, 0.5]} intensity={mood === 'chaos' ? 9 : 6.5} distance={8} decay={2} color={rimCol} />
+                {/* Soft Practical Fill */}
+                <pointLight position={[2.2, 1.8, 2.8]} intensity={3.8} distance={8} decay={2} color={fillCol} />
+              </>
+            );
+          };
+
+          // Meja Studio Melengkung Ergonomis (Custom ExtrudeGeometry dengan Bevel Halus)
+          export const CurvedDesk: React.FC<{pos: V3; rotY?: number; accent?: string; children?: React.ReactNode}> = ({
+            pos, rotY = 0, accent = '#38d9ff', children,
+          }) => {
+            const topGeo = useMemo(
+              () =>
+                cachedGeo('curved_desk_top', () => {
+                  const s = new THREE.Shape();
+                  s.moveTo(-0.98, -0.42);
+                  s.lineTo(0.98, -0.42);
+                  s.quadraticCurveTo(1.04, 0.0, 0.94, 0.42);
+                  s.quadraticCurveTo(0.45, 0.42, 0.36, 0.28);
+                  s.quadraticCurveTo(0.0, 0.22, -0.36, 0.28);
+                  s.quadraticCurveTo(-0.45, 0.42, -0.94, 0.42);
+                  s.quadraticCurveTo(-1.04, 0.0, -0.98, -0.42);
+                  const g = new THREE.ExtrudeGeometry(s, {
+                    depth: 0.042,
+                    bevelEnabled: true,
+                    bevelThickness: 0.012,
+                    bevelSize: 0.012,
+                    bevelSegments: 4,
+                  });
+                  g.rotateX(Math.PI / 2);
+                  return g;
+                }),
+              []
+            );
+            const woodM = useMemo(() => MAT('#5c3d28', {map: woodTex('#5c3d28', [2, 1]), roughness: 0.4, phys: true, clearcoat: 0.25}), []);
+            const steelM = MAT('#171b26', {roughness: 0.32, metalness: 0.82});
+
+            return (
+              <group position={pos} rotation={[0, rotY, 0]}>
+                <mesh position={[0, 0.77, 0]} geometry={topGeo} material={woodM} castShadow receiveShadow />
+                {/* Sculpted angled steel legs */}
+                {[-0.82, 0.82].map((lx, i) => (
+                  <group key={i} position={[lx, 0, 0]}>
+                    <mesh position={[0, 0.37, -0.22]} rotation={[0.14, 0, 0]} geometry={G.rbox(0.055, 0.76, 0.055, 0.012, 2)} material={steelM} castShadow />
+                    <mesh position={[0, 0.37, 0.22]} rotation={[-0.14, 0, 0]} geometry={G.rbox(0.055, 0.76, 0.055, 0.012, 2)} material={steelM} castShadow />
+                    <mesh position={[0, 0.03, 0]} geometry={G.rbox(0.07, 0.035, 0.68, 0.01, 2)} material={steelM} />
                   </group>
-                  <Joint p={sL} r={0.05} c={top} />
-                  <Joint p={sR} r={0.05} c={top} />
-                  <Bone a={sL} b={aL.E} r={0.048} c={top} />
-                  <Joint p={aL.E} r={0.048} c={top} />
-                  <Bone a={aL.E} b={aL.W} r={0.040} c={top} />
-                  <Joint p={aL.W} r={D.hand} c={skin} />
-                  <Bone a={sR} b={aR.E} r={0.048} c={top} />
-                  <Joint p={aR.E} r={0.048} c={top} />
-                  <Bone a={aR.E} b={aR.W} r={0.040} c={top} />
-                  <Joint p={aR.W} r={D.hand} c={skin} />
+                ))}
+                {/* Desk RGB Underglow */}
+                <mesh position={[0, 0.72, -0.39]} geometry={G.box(1.55, 0.016, 0.016)} material={MAT(accent, {emissive: accent, emissiveIntensity: 2.0})} />
+                <group position={[0, 0.785, 0]}>{children}</group>
+              </group>
+            );
+          };
+
+          // Monitor Ultrawide Melengkung 3D
+          export const CurvedMonitor: React.FC<{pos: V3; rotY?: number; mode: 'chaos' | 'flat' | 'ai' | 'growth'; s?: number}> = ({
+            pos, rotY = 0, mode, s = 1,
+          }) => {
+            const scrGeo = useMemo(() => G.curvedScreen(1.06, 0.44, 0.095, 28), []);
+            const backGeo = useMemo(() => G.curvedScreen(1.10, 0.475, 0.095, 28), []);
+            const scrMat = useMemo(() => new THREE.MeshBasicMaterial({map: screenTex(mode), toneMapped: false}), [mode]);
+            const bezelM = MAT('#12151f', {roughness: 0.28, metalness: 0.75});
+            const glowCol = mode === 'chaos' || mode === 'flat' ? '#ff3a5e' : mode === 'ai' ? '#38d9ff' : '#2ee59d';
+
+            return (
+              <group position={pos} rotation={[0, rotY, 0]} scale={s}>
+                {/* Curved screen panel */}
+                <mesh position={[0, 0.38, -0.02]} geometry={backGeo} material={bezelM} castShadow />
+                <mesh position={[0, 0.38, -0.01]} geometry={scrGeo} material={scrMat} />
+                {/* Sculpted monitor stand */}
+                <mesh position={[0, 0.19, -0.08]} rotation={[-0.18, 0, 0]} geometry={G.rbox(0.065, 0.38, 0.032, 0.01, 2)} material={bezelM} castShadow />
+                <mesh position={[0, 0.012, -0.05]} geometry={G.rbox(0.32, 0.018, 0.22, 0.008, 2)} material={bezelM} />
+                <pointLight position={[0, 0.36, 0.35]} intensity={1.8} distance={2.5} decay={2} color={glowCol} />
+              </group>
+            );
+          };
+
+          // Kursi Ergonomis Desainer
+          export const ErgoChair: React.FC<{pos: V3; rotY?: number}> = ({pos, rotY = 0}) => {
+            const meshM = MAT('#1c2233', {roughness: 0.72});
+            const frameM = MAT('#283044', {roughness: 0.35, metalness: 0.65});
+            const chromeM = MAT('#b8c4d8', {roughness: 0.2, metalness: 0.9});
+            return (
+              <group position={pos} rotation={[0, rotY, 0]}>
+                {/* Contoured seat */}
+                <mesh position={[0, 0.44, 0.02]} geometry={G.rbox(0.50, 0.075, 0.48, 0.032, 4)} material={meshM} castShadow />
+                {/* Curved lumbar backrest */}
+                <mesh position={[0, 0.78, -0.22]} rotation={[-0.12, 0, 0]} geometry={G.rbox(0.46, 0.56, 0.06, 0.028, 4)} material={meshM} castShadow />
+                {/* Headrest */}
+                <mesh position={[0, 1.13, -0.24]} rotation={[0.1, 0, 0]} geometry={G.rbox(0.28, 0.13, 0.055, 0.024, 3)} material={meshM} castShadow />
+                {/* Armrests */}
+                {[-0.27, 0.27].map((ax, i) => (
+                  <group key={i} position={[ax, 0.58, -0.02]}>
+                    <mesh position={[0, -0.08, 0]} geometry={G.rbox(0.035, 0.18, 0.04, 0.008, 2)} material={frameM} />
+                    <mesh position={[0, 0.02, 0.04]} geometry={G.rbox(0.075, 0.028, 0.28, 0.012, 3)} material={meshM} />
+                  </group>
+                ))}
+                {/* Pneumatic cylinder + 5-star base */}
+                <mesh position={[0, 0.24, 0]} geometry={G.cyl(0.026, 0.03, 0.36, 16)} material={chromeM} />
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const a = (i * Math.PI * 2) / 5;
+                  return (
+                    <group key={i} rotation={[0, a, 0]}>
+                      <mesh position={[0, 0.065, 0.16]} rotation={[0.12, 0, 0]} geometry={G.rbox(0.035, 0.028, 0.32, 0.008, 2)} material={chromeM} />
+                      <mesh position={[0, 0.025, 0.30]} geometry={G.sph(0.024, 10, 8)} material={frameM} />
+                    </group>
+                  );
+                })}
+              </group>
+            );
+          };
+
+          // Properti Studio Detail: Mic Boom Arm, Keyboard RGB, Mug + Steam, Tanaman Monstera
+          export const StudioProps: React.FC<{t: number; accent?: string}> = ({t, accent = '#38d9ff'}) => {
+            const darkM = MAT('#141722', {roughness: 0.38, metalness: 0.7});
+            return (
+              <group>
+                {/* Mechanical Keyboard + RGB Rim */}
+                <group position={[0, 0.014, 0.14]}>
+                  <mesh geometry={G.rbox(0.42, 0.024, 0.145, 0.008, 2)} material={darkM} castShadow />
+                  <mesh position={[0, 0.014, 0]} geometry={G.rbox(0.39, 0.008, 0.115, 0.004, 2)} material={MAT('#242b3d', {roughness: 0.55})} />
+                  <mesh position={[0, -0.002, 0.074]} geometry={G.box(0.41, 0.006, 0.004)} material={MAT(accent, {emissive: accent, emissiveIntensity: 1.8})} />
+                </group>
+                {/* Ergonomic Mouse */}
+                <mesh position={[0.31, 0.018, 0.14]} scale={[0.75, 0.55, 1.25]} geometry={G.sph(0.038, 16, 12)} material={darkM} castShadow />
+                {/* Condenser Mic on Articulated Boom Arm */}
+                <group position={[-0.68, 0, -0.22]}>
+                  <mesh position={[0, 0.24, 0.08]} rotation={[0.35, 0.3, -0.25]} geometry={G.cyl(0.012, 0.012, 0.52, 12)} material={darkM} />
+                  <mesh position={[0.24, 0.44, 0.24]} rotation={[0.2, 0.4, -1.15]} geometry={G.cyl(0.011, 0.011, 0.46, 12)} material={darkM} />
+                  <group position={[0.42, 0.38, 0.32]} rotation={[0.35, -0.4, 0.2]}>
+                    <mesh geometry={G.cap(0.026, 0.085, 16)} material={MAT('#1c202c', {roughness: 0.3, metalness: 0.85})} castShadow />
+                    <mesh position={[0, 0.01, 0.027]} geometry={G.sph(0.005, 8, 8)} material={MAT(accent, {emissive: accent, emissiveIntensity: 2.5})} />
+                  </group>
+                </group>
+                {/* Ceramic Coffee Mug + Steam */}
+                <group position={[0.56, 0, 0.08]}>
+                  <mesh position={[0, 0.052, 0]} geometry={G.cyl(0.044, 0.038, 0.104, 20)} material={MAT('#ece8df', {roughness: 0.25, clearcoat: 0.6})} castShadow />
+                  <mesh position={[0.046, 0.052, 0]} geometry={G.tor(0.025, 0.007, Math.PI * 2, 18)} material={MAT('#ece8df', {roughness: 0.25, clearcoat: 0.6})} />
+                  {[0, 1, 2].map((i) => {
+                    const q = (t * 0.55 + i / 3) % 1;
+                    return (
+                      <mesh key={i} position={[Math.sin(q * 5 + i) * 0.018, 0.12 + q * 0.22, 0]} scale={0.7 + q * 1.4}>
+                        <sphereGeometry args={[0.015, 8, 8]} />
+                        <meshBasicMaterial color="#ffffff" transparent opacity={0.28 * (1 - q)} depthWrite={false} />
+                      </mesh>
+                    );
+                  })}
                 </group>
               </group>
             );
           };
-          EOF
 
-          cat > src/lib/Set.tsx <<'EOF'
-          import React, {useMemo} from 'react';
-          import * as THREE from 'three';
-          import {MAT, V3} from './core';
+          // Tanaman Studio 3D Berdaun Melengkung
+          export const StudioPlant: React.FC<{pos: V3; s?: number}> = ({pos, s = 1}) => {
+            const potM = MAT('#d8d2c6', {roughness: 0.65});
+            const leafM = MAT('#2c6e49', {roughness: 0.42, clearcoat: 0.18});
+            return (
+              <group position={pos} scale={s}>
+                <mesh position={[0, 0.22, 0]} geometry={G.cyl(0.18, 0.13, 0.44, 24)} material={potM} castShadow receiveShadow />
+                <mesh position={[0, 0.42, 0]} geometry={G.cyl(0.165, 0.165, 0.04, 20)} material={MAT('#2b211a', {roughness: 0.95})} />
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => {
+                  const ang = (i / 7) * Math.PI * 2 + 0.3;
+                  const tilt = 0.35 + (i % 3) * 0.18;
+                  const h = 0.55 + (i % 3) * 0.16;
+                  return (
+                    <group key={i} position={[0, 0.42, 0]} rotation={[0, ang, 0]}>
+                      <mesh position={[0, h * 0.45, Math.sin(tilt) * 0.12]} rotation={[tilt, 0, 0]} geometry={G.cyl(0.008, 0.012, h, 8)} material={MAT('#1f5236', {roughness: 0.6})} />
+                      <mesh
+                        position={[0, h * 0.88, Math.sin(tilt) * 0.28]}
+                        rotation={[tilt + 0.45, 0, 0]}
+                        scale={[1.0, 0.14, 1.45]}
+                        geometry={G.sph(0.14, 16, 12)}
+                        material={leafM}
+                        castShadow
+                      />
+                    </group>
+                  );
+                })}
+              </group>
+            );
+          };
 
-          export const Room: React.FC<{w: number; d: number; h: number; wall: string; floor: string}> = ({
-            w, d, h, wall, floor,
-          }) => (
-            <group>
-              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, d / 2]} receiveShadow>
-                <planeGeometry args={[w, d]} />
-                <meshPhysicalMaterial color={floor} roughness={0.4} metalness={0.05} clearcoat={0.4} />
+          // Hologram AI Core 3D (Multi-ring gyroscope + energy crystal + orbiting nodes)
+          export const AICore: React.FC<{pos: V3; t: number; scale?: number}> = ({pos, t, scale = 1}) => (
+            <group position={pos} scale={scale}>
+              {/* Inner glowing icosahedron crystal */}
+              <mesh rotation={[t * 0.9, t * 1.3, 0]} material={MAT('#38d9ff', {emissive: '#38d9ff', emissiveIntensity: 2.2, roughness: 0.1, metalness: 0.2})}>
+                <icosahedronGeometry args={[0.13, 1]} />
               </mesh>
-              <mesh position={[0, h / 2, 0]} receiveShadow>
-                <planeGeometry args={[w, h]} />
-                <meshPhysicalMaterial color={wall} roughness={0.9} />
+              {/* Outer glass shell */}
+              <mesh rotation={[-t * 0.5, t * 0.7, 0]} material={MAT('#8fe8ff', {phys: true, opacity: 0.28, roughness: 0.08, clearcoat: 1})}>
+                <icosahedronGeometry args={[0.19, 1]} />
               </mesh>
-              <mesh rotation={[0, Math.PI / 2, 0]} position={[-w / 2, h / 2, d / 2]} receiveShadow>
-                <planeGeometry args={[d, h]} />
-                <meshPhysicalMaterial color={wall} roughness={0.9} />
-              </mesh>
-              <mesh rotation={[0, -Math.PI / 2, 0]} position={[w / 2, h / 2, d / 2]} receiveShadow>
-                <planeGeometry args={[d, h]} />
-                <meshPhysicalMaterial color={wall} roughness={0.9} />
-              </mesh>
+              {/* 3 Gyroscopic Rings */}
+              <mesh rotation={[t * 1.1, t * 0.4, 0.4]} geometry={G.tor(0.28, 0.012, Math.PI * 2, 48)} material={MAT('#38d9ff', {emissive: '#38d9ff', emissiveIntensity: 1.8})} />
+              <mesh rotation={[-t * 0.8, t * 1.2, 1.1]} geometry={G.tor(0.35, 0.009, Math.PI * 2, 48)} material={MAT('#8a7bff', {emissive: '#8a7bff', emissiveIntensity: 1.6})} />
+              <mesh rotation={[0.6, -t * 0.9, t * 0.6]} geometry={G.tor(0.42, 0.007, Math.PI * 2, 48)} material={MAT('#2ee59d', {emissive: '#2ee59d', emissiveIntensity: 1.5})} />
+              {/* Orbiting data spheres */}
+              {[0, 1, 2, 3, 4, 5].map((i) => {
+                const a = t * 1.4 + (i * Math.PI * 2) / 6;
+                const r = 0.36 + (i % 2) * 0.1;
+                return (
+                  <mesh
+                    key={i}
+                    position={[Math.cos(a) * r, Math.sin(a * 1.5 + i) * 0.18, Math.sin(a) * r]}
+                    geometry={G.sph(0.022, 12, 10)}
+                    material={MAT('#ffffff', {emissive: i % 2 ? '#38d9ff' : '#2ee59d', emissiveIntensity: 2.4})}
+                  />
+                );
+              })}
+              <pointLight intensity={4.5} distance={4.5} decay={2} color="#38d9ff" />
+              <Glow p={[0, 0, 0]} s={1.8} c="#38d9ff" o={0.42 + 0.08 * Math.sin(t * 4)} />
             </group>
           );
 
-          export const Lights: React.FC<{sun?: number; amb?: number; tint?: string}> = ({
-            sun = 1.4, amb = 0.4, tint = '#ffd6a0',
+          // Floating 3D Glassmorphic Holographic Card
+          export const HoloCard: React.FC<{pos: V3; rot?: V3; title: string; body: string; accent: string; w?: number}> = ({
+            pos, rot = [0, 0, 0], title, body, accent, w = 0.72,
+          }) => {
+            const tex = useMemo(() => holoCardTex(title, body, accent), [title, body, accent]);
+            const h = w * (220 / 512);
+            return (
+              <group position={pos} rotation={rot}>
+                <mesh>
+                  <planeGeometry args={[w, h]} />
+                  <meshBasicMaterial map={tex} transparent toneMapped={false} side={THREE.DoubleSide} />
+                </mesh>
+              </group>
+            );
+          };
+
+          // 3D Animated Luminous Growth Bar Chart
+          export const HoloBarChart: React.FC<{pos: V3; rotY?: number; p: number}> = ({pos, rotY = 0, p}) => {
+            const vals = [0.22, 0.34, 0.48, 0.72, 0.96, 1.24];
+            return (
+              <group position={pos} rotation={[0, rotY, 0]}>
+                <mesh position={[0, -0.02, 0]} geometry={G.rbox(1.15, 0.03, 0.24, 0.01, 2)} material={MAT('#1a243b', {roughness: 0.3, metalness: 0.7})} />
+                {vals.map((vh, i) => {
+                  const h = Math.max(0.04, vh * Math.min(1, Math.max(0.08, p * 1.4 - i * 0.08)));
+                  const col = i < 2 ? '#38d9ff' : i < 4 ? '#2ee59d' : '#ffd166';
+                  return (
+                    <mesh
+                      key={i}
+                      position={[-0.45 + i * 0.18, h * 0.5, 0]}
+                      geometry={G.rbox(0.11, h, 0.11, 0.018, 3)}
+                      material={MAT(col, {emissive: col, emissiveIntensity: 0.85, roughness: 0.2, phys: true, opacity: 0.9})}
+                    />
+                  );
+                })}
+              </group>
+            );
+          };
+
+          // Volumetric Dust Motes / Bokeh Particles
+          export const FloatingParticles: React.FC<{t: number; color: string; count?: number; spread?: number}> = ({
+            t, color, count = 36, spread = 4.2,
           }) => (
+            <group>
+              {Array.from({length: count}).map((_, i) => {
+                const x = (rnd(i * 3 + 1) - 0.5) * spread;
+                const y = 0.4 + ((rnd(i * 5 + 2) * 2.8 + t * (0.12 + rnd(i) * 0.18)) % 2.8);
+                const z = 0.2 + rnd(i * 7 + 3) * 3.8;
+                const sc = 0.012 + rnd(i * 11) * 0.016;
+                return (
+                  <mesh key={i} position={[x + Math.sin(t + i) * 0.12, y, z]}>
+                    <sphereGeometry args={[sc, 8, 8]} />
+                    <meshBasicMaterial color={color} transparent opacity={0.55} blending={THREE.AdditiveBlending} depthWrite={false} toneMapped={false} />
+                  </mesh>
+                );
+              })}
+            </group>
+          );
+
+          // Volumetric Light Shaft
+          export const SunBeam: React.FC<{pts: V3[]; color?: string; opacity?: number}> = ({pts, color = '#ffd699', opacity = 0.16}) => {
+            const g = useMemo(() => {
+              const gg = new THREE.BufferGeometry();
+              const v = new Float32Array([...pts[0], ...pts[1], ...pts[2], ...pts[0], ...pts[2], ...pts[3]]);
+              gg.setAttribute('position', new THREE.BufferAttribute(v, 3));
+              return gg;
+            }, [JSON.stringify(pts)]);
+            return (
+              <mesh geometry={g}>
+                <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} toneMapped={false} />
+              </mesh>
+            );
+          };
+          EOF_FILE
+
+      - name: Write Storyboard, Kinetic Captions & Remotion Root (src/)
+        run: |
+          set -euo pipefail
+          mkdir -p _reel/src
+
+          cat > _reel/src/shots.tsx <<'EOF_FILE'
+          import React from 'react';
+          import {CamSpec, camLerp, camOrbit, eo3, eio, lerp, prog} from './lib/core';
+          import {Character, POSE, mixPose} from './lib/Character';
+          import {LoftStudio, StudioLights, CurvedDesk, CurvedMonitor, ErgoChair, StudioProps, StudioPlant, AICore, HoloCard, HoloBarChart, FloatingParticles, SunBeam, Glow} from './lib/Set';
+
+          export type SP = {p: number; u: number};
+          export type Shot = {
+            d: number;
+            at?: string;
+            cam: (p: number, u: number) => CamSpec;
+            Scene: React.FC<SP>;
+            grade?: {tint?: string; ti?: number; vig?: number; flash?: number; lines?: (p: number) => number};
+            hh?: number;
+          };
+
+          const PI = Math.PI;
+          const HERO = {skin: '#e5b38f', jacket: '#232c44', shirt: '#eef2fa', pants: '#171c2b', hairCol: '#1b1720'};
+
+          // SHOT 1 — "SOCIAL MEDIA IS LOUD" (Orbit dramatis di studio neon + kartu notifikasi 3D mengelilingi karakter)
+          const S1_Loud: React.FC<SP> = ({u}) => (
             <>
-              <ambientLight intensity={amb} color="#9a8ab0" />
-              <hemisphereLight args={['#ffd6a0', '#2a2038', amb * 1.2]} />
-              <directionalLight
-                position={[3, 5, 4]}
-                intensity={sun}
-                color={tint}
-                castShadow
-                shadow-mapSize={[1024, 1024]}
-                shadow-camera-left={-6}
-                shadow-camera-right={6}
-                shadow-camera-top={6}
-                shadow-camera-bottom={-6}
-                shadow-bias={-0.0005}
-                shadow-normalBias={0.02}
+              <color attach="background" args={['#090d1a']} />
+              <StudioLights mood="chaos" />
+              <LoftStudio mood="chaos" />
+              <StudioPlant pos={[-2.3, 0, 0.7]} s={1.15} />
+              <CurvedDesk pos={[0, 0, 1.55]} accent="#ff3a5e">
+                <CurvedMonitor pos={[0, 0, -0.18]} mode="chaos" />
+                <StudioProps t={u} accent="#ff3a5e" />
+              </CurvedDesk>
+              <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+              <Character
+                {...HERO}
+                pos={[0, 0, 2.25]}
+                rotY={PI}
+                pose={{...POSE.sit, hx: 0.08, hy: Math.sin(u * 2.5) * 0.14}}
+                wL={[-0.22, 0.84, 0.44]}
+                wR={[0.22, 0.84, 0.44]}
+                handL="type"
+                handR="type"
+                expr="stress"
+                look={[Math.sin(u * 3) * 0.5, 0]}
+                t={u}
               />
-              <pointLight position={[-2, 2.5, 2]} intensity={0.8} color="#7a6aff" distance={9} />
-              <pointLight position={[2, 2, 1]} intensity={0.6} color="#ff9a5a" distance={7} />
+              {/* Floating 3D social noise cards orbiting */}
+              <HoloCard pos={[-1.08, 1.72 + Math.sin(u * 3.1) * 0.06, 1.55]} rot={[0, 0.45, -0.05]} title="99+ ALERTS" body="Trending backlash..." accent="#ff3a5e" />
+              <HoloCard pos={[1.08, 1.55 + Math.cos(u * 2.7) * 0.06, 1.65]} rot={[0, -0.45, 0.04]} title="@FEED_LIVE" body="Everyone is talking!" accent="#ff7b4a" />
+              <HoloCard pos={[0.05, 2.15 + Math.sin(u * 3.8) * 0.05, 1.3]} rot={[0.12, 0, 0]} title="VIRAL NOISE" body="14.2K new comments" accent="#ff3a5e" w={0.78} />
+              <FloatingParticles t={u} color="#ff5a7a" count={32} />
             </>
           );
 
-          export const Desk: React.FC<{pos: V3; w: number; d: number; col: string}> = ({pos, w, d, col}) => (
-            <group position={pos}>
-              <mesh position={[0, 0.77, 0]} material={MAT(col, {roughness: 0.35, clearcoat: 0.3})} castShadow receiveShadow>
-                <boxGeometry args={[w, 0.05, d]} />
-              </mesh>
-              {[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z], i) => (
-                <mesh
-                  key={i}
-                  position={[x * (w / 2 - 0.06), 0.38, z * (d / 2 - 0.06)]}
-                  material={MAT('#1a1525', {metalness: 0.7, roughness: 0.3})}
-                  castShadow
-                >
-                  <boxGeometry args={[0.05, 0.76, 0.05]} />
-                </mesh>
-              ))}
-            </group>
+          // SHOT 2 — "ONE WRONG POST AND THE INTERNET TURNS ON YOU" (Close-up low-angle Dutch tilt + dolly zoom backlash)
+          const S2_Backlash: React.FC<SP> = ({p, u}) => {
+            const recoil = eo3(prog(p, 0.15, 0.75));
+            return (
+              <>
+                <color attach="background" args={['#140710']} />
+                <StudioLights mood="chaos" />
+                <LoftStudio mood="chaos" />
+                <CurvedDesk pos={[0, 0, 1.55]} accent="#ff2a4d">
+                  <CurvedMonitor pos={[0, 0, -0.18]} mode="chaos" />
+                  <StudioProps t={u} accent="#ff2a4d" />
+                </CurvedDesk>
+                <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+                <Character
+                  {...HERO}
+                  pos={[0, 0, 2.25]}
+                  rotY={PI}
+                  pose={mixPose(POSE.sit, POSE.sitBack, recoil)}
+                  wL={[-0.28, 0.92 + recoil * 0.18, 0.36 - recoil * 0.12]}
+                  wR={[0.28, 0.92 + recoil * 0.18, 0.36 - recoil * 0.12]}
+                  handL="open"
+                  handR="open"
+                  expr="shock"
+                  look={[0, -0.15]}
+                  t={u}
+                />
+                <HoloCard pos={[-0.78, 1.48, 2.05]} rot={[0, 0.65, -0.09]} title="RATIOED" body="Unfollowing now." accent="#ff2a4d" w={0.62} />
+                <HoloCard pos={[0.78, 1.62, 2.0]} rot={[0, -0.65, 0.08]} title="CANCELLED?" body="Explain this post!" accent="#ff5533" w={0.62} />
+                <Glow p={[0, 1.4, 1.6]} s={2.4} c="#ff2a4d" o={0.35 + 0.12 * Math.sin(u * 14)} />
+                <FloatingParticles t={u * 2.2} color="#ff3a5e" count={40} />
+              </>
+            );
+          };
+
+          // SHOT 3 — "I TRIED EVERYTHING / LONGER CAPTIONS / SOFTER WORDS / NOTHING WORKED" (3/4 orbit lelah & frustrasi)
+          const S3_Frustrated: React.FC<SP> = ({p, u}) => {
+            const slump = eo3(prog(p, 0.45, 0.92));
+            return (
+              <>
+                <color attach="background" args={['#0b1020']} />
+                <StudioLights mood="cool" />
+                <LoftStudio mood="cool" />
+                <StudioPlant pos={[-2.3, 0, 0.7]} s={1.15} />
+                <CurvedDesk pos={[0, 0, 1.55]} accent="#ff5a6e">
+                  <CurvedMonitor pos={[0, 0, -0.18]} mode="flat" />
+                  <StudioProps t={u} accent="#ff5a6e" />
+                </CurvedDesk>
+                <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+                <Character
+                  {...HERO}
+                  pos={[0, 0, 2.25]}
+                  rotY={PI}
+                  pose={mixPose(POSE.sit, POSE.stress, slump)}
+                  wL={slump > 0.5 ? [-0.14, 1.24, 0.24] : [-0.20, 0.83, 0.46]}
+                  wR={slump > 0.5 ? [0.14, 1.24, 0.24] : [0.20, 0.83, 0.46]}
+                  handL={slump > 0.5 ? 'open' : 'type'}
+                  handR={slump > 0.5 ? 'open' : 'type'}
+                  pole={slump > 0.5 ? 'out' : 'down'}
+                  expr="stress"
+                  look={[0, -0.35]}
+                  t={u}
+                />
+                <HoloCard pos={[-1.02, 1.55, 1.48]} rot={[0, 0.35, -0.04]} title="DRAFT #14" body="Longer captions... 0%" accent="#ff6b7a" w={0.66} />
+                <HoloCard pos={[1.05, 1.42, 1.52]} rot={[0, -0.38, 0.05]} title="REACH: FLAT" body="Nothing worked." accent="#ff5a6e" w={0.66} />
+                <FloatingParticles t={u * 0.6} color="#7892cc" count={26} />
+              </>
+            );
+          };
+
+          // SHOT 4 — "THEN I STOPPED GUESSING / I BROKE THE PROBLEM DOWN" (Momen tenang -> cahaya cyan AI muncul)
+          const S4_PauseClarity: React.FC<SP> = ({p, u}) => {
+            const rise = eo3(prog(p, 0.1, 0.8));
+            return (
+              <>
+                <color attach="background" args={['#091224']} />
+                <StudioLights mood="ai" />
+                <LoftStudio mood="ai" />
+                <StudioPlant pos={[-2.3, 0, 0.7]} s={1.15} />
+                <CurvedDesk pos={[0, 0, 1.55]} accent="#38d9ff">
+                  <CurvedMonitor pos={[0, 0, -0.18]} mode="ai" />
+                  <StudioProps t={u} accent="#38d9ff" />
+                </CurvedDesk>
+                <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+                <Character
+                  {...HERO}
+                  pos={[0, 0, 2.25]}
+                  rotY={PI}
+                  pose={mixPose(POSE.stress, {...POSE.sit, lean: 0.04, hx: -0.04}, rise)}
+                  wL={[-0.24, 0.84, 0.44]}
+                  wR={[0.24, 0.84, 0.44]}
+                  handL="open"
+                  handR="open"
+                  expr="focus"
+                  look={[0, 0.08]}
+                  t={u}
+                />
+                <AICore pos={[0, 1.52 + rise * 0.14, 1.52]} t={u} scale={0.35 + rise * 0.55} />
+                <FloatingParticles t={u} color="#38d9ff" count={36} />
+              </>
+            );
+          };
+
+          // SHOT 5 — "ASKED AI THE RIGHT QUESTIONS AND TESTED EVERY ANSWER" (Hologram AI Core penuh + 3 panel terstruktur)
+          const S5_AIMatrix: React.FC<SP> = ({p, u}) => {
+            const open = eo3(prog(p, 0.05, 0.65));
+            return (
+              <>
+                <color attach="background" args={['#081326']} />
+                <StudioLights mood="ai" />
+                <LoftStudio mood="ai" />
+                <CurvedDesk pos={[0, 0, 1.55]} accent="#38d9ff">
+                  <CurvedMonitor pos={[0, 0, -0.18]} mode="ai" />
+                  <StudioProps t={u} accent="#38d9ff" />
+                </CurvedDesk>
+                <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+                <Character
+                  {...HERO}
+                  pos={[0, 0, 2.25]}
+                  rotY={PI}
+                  pose={{...POSE.sit, lean: 0.06, hy: Math.sin(u * 1.8) * 0.12}}
+                  wL={[-0.22, 0.84, 0.46]}
+                  wR={[0.28, 1.02 + Math.sin(u * 2.4) * 0.04, 0.42]}
+                  handL="type"
+                  handR="point"
+                  expr="focus"
+                  look={[Math.sin(u * 2) * 0.25, 0.1]}
+                  t={u}
+                />
+                <AICore pos={[0, 1.72, 1.55]} t={u * 1.25} scale={0.95} />
+                <HoloCard pos={[-1.08 * open, 1.68, 1.62]} rot={[0, 0.46, 0]} title="01 ANALYZE" body="Break the problem down" accent="#38d9ff" w={0.72} />
+                <HoloCard pos={[1.08 * open, 1.68, 1.62]} rot={[0, -0.46, 0]} title="02 PROMPT" body="Ask the right questions" accent="#8a7bff" w={0.72} />
+                <HoloCard pos={[0, 2.28, 1.48]} rot={[0.14, 0, 0]} title="03 TEST & VERIFY" body="Validated every answer" accent="#2ee59d" w={0.76} />
+                <FloatingParticles t={u * 1.2} color="#5be8ff" count={44} />
+              </>
+            );
+          };
+
+          // SHOT 6 — "THE COMMENTS CHANGED / THE REACH GREW / PEOPLE STARTED LISTENING" (Crane shot grafik 3D melesat naik!)
+          const S6_Growth: React.FC<SP> = ({p, u}) => (
+            <>
+              <color attach="background" args={['#0d192b']} />
+              <StudioLights mood="golden" />
+              <LoftStudio mood="golden" />
+              <StudioPlant pos={[-2.3, 0, 0.7]} s={1.2} />
+              <SunBeam pts={[[1.8, 3.0, -0.1], [-0.8, 3.0, -0.1], [-1.5, 0.05, 3.2], [1.6, 0.05, 3.2]]} color="#ffcf88" opacity={0.14} />
+              <CurvedDesk pos={[0, 0, 1.55]} accent="#2ee59d">
+                <CurvedMonitor pos={[0, 0, -0.18]} mode="growth" />
+                <StudioProps t={u} accent="#2ee59d" />
+              </CurvedDesk>
+              <ErgoChair pos={[0, 0, 2.28]} rotY={PI} />
+              <Character
+                {...HERO}
+                pos={[0, 0, 2.25]}
+                rotY={PI}
+                pose={mixPose(POSE.sit, POSE.sitBack, eo3(p) * 0.6)}
+                wL={[-0.26, 0.85, 0.42]}
+                wR={[0.26, 0.85, 0.42]}
+                handL="open"
+                handR="open"
+                expr="smile"
+                look={[0, 0.05]}
+                t={u}
+              />
+              <HoloBarChart pos={[0.92, 1.15, 1.55]} rotY={-0.42} p={p} />
+              <HoloCard pos={[-0.98, 1.62 + Math.sin(u * 2.2) * 0.05, 1.68]} rot={[0, 0.42, 0]} title="+480% REACH" body="People started listening" accent="#2ee59d" w={0.74} />
+              <HoloCard pos={[0.02, 2.15 + Math.cos(u * 2.0) * 0.04, 1.42]} rot={[0.1, 0, 0]} title="COMMENTS" body="Finally someone gets it!" accent="#ffd166" w={0.72} />
+              <FloatingParticles t={u * 1.1} color="#ffd166" count={42} />
+            </>
           );
 
-          export const Chair: React.FC<{pos: V3; rot?: number; col?: string}> = ({pos, rot = 0, col = '#2a2038'}) => (
-            <group position={pos} rotation={[0, rot, 0]}>
-              <mesh position={[0, 0.44, 0]} material={MAT(col, {roughness: 0.7})} castShadow>
-                <boxGeometry args={[0.44, 0.07, 0.44]} />
-              </mesh>
-              <mesh position={[0, 0.72, -0.19]} material={MAT(col, {roughness: 0.7})} castShadow>
-                <boxGeometry args={[0.44, 0.52, 0.07]} />
-              </mesh>
-              <mesh position={[0, 0.22, 0]} material={MAT('#1a1525', {metalness: 0.8, roughness: 0.3})}>
-                <cylinderGeometry args={[0.03, 0.03, 0.44, 16]} />
-              </mesh>
-            </group>
-          );
+          // SHOT 7 — "AI DIDN'T FIX MY REPUTATION / IT HELPED ME THINK CLEARLY / AND THAT CHANGED EVERYTHING" (Hero Golden Hour Finale)
+          const S7_HeroFinale: React.FC<SP> = ({p, u}) => {
+            const turn = eo3(p);
+            return (
+              <>
+                <color attach="background" args={['#141e33']} />
+                <StudioLights mood="golden" />
+                <LoftStudio mood="golden" />
+                <StudioPlant pos={[-2.2, 0, 0.85]} s={1.2} />
+                <SunBeam pts={[[1.9, 3.1, -0.1], [-0.9, 3.1, -0.1], [-1.8, 0.05, 3.5], [1.9, 0.05, 3.5]]} color="#ffd694" opacity={0.19} />
+                <CurvedDesk pos={[0, 0, 1.1]} accent="#ffd166">
+                  <CurvedMonitor pos={[0, 0, -0.18]} mode="growth" />
+                  <StudioProps t={u} accent="#ffd166" />
+                </CurvedDesk>
+                <ErgoChair pos={[-0.95, 0, 1.65]} rotY={2.4} />
+                <Character
+                  {...HERO}
+                  pos={[0, 0, 2.25]}
+                  rotY={lerp(-0.18, 0.08, turn)}
+                  pose={POSE.confident}
+                  expr="confident"
+                  look={[0, 0.02]}
+                  t={u}
+                />
+                <AICore pos={[1.18, 1.65, 1.45]} t={u * 0.75} scale={0.55} />
+                <Glow p={[0.45, 2.0, 0.1]} s={3.6} c="#ffd180" o={0.38} />
+                <FloatingParticles t={u * 0.7} color="#ffe099" count={46} />
+              </>
+            );
+          };
 
-          const screenCache = new Map<string, THREE.CanvasTexture>();
-          const makeScreen = (type: string) => {
-            const cached = screenCache.get(type);
-            if (cached) return cached;
-            const cv = document.createElement('canvas');
-            cv.width = 640;
-            cv.height = 400;
-            const c = cv.getContext('2d')!;
-            c.fillStyle = '#0a1020';
-            c.fillRect(0, 0, 640, 400);
-            if (type === 'chat') {
-              c.fillStyle = '#141a30'; c.fillRect(0, 0, 640, 60);
-              c.fillStyle = '#e0e8ff'; c.font = 'bold 26px Inter'; c.fillText('Messages', 24, 40);
-              [['AI HATE?', '#ff5577'], ['#trending', '#ffaa44'], ['Explain yourself', '#88bbff']].forEach(([txt, col], i) => {
-                c.fillStyle = '#1e2a45'; c.beginPath(); c.roundRect(24, 100 + i * 85, 460, 64, 20); c.fill();
-                c.fillStyle = col as string; c.font = '20px Inter'; c.fillText(txt as string, 44, 140 + i * 85);
-              });
-            } else if (type === 'chart') {
-              c.fillStyle = '#e0e8ff'; c.font = 'bold 30px Inter'; c.fillText('ENGAGEMENT', 30, 50);
-              const pts = [40, 110, 70, 160, 200, 260, 300, 380];
-              c.strokeStyle = '#4ac0b0'; c.lineWidth = 6; c.beginPath();
-              pts.forEach((y, i) => {
-                const x = 40 + i * 80;
-                if (i === 0) c.moveTo(x, 380 - y);
-                else c.lineTo(x, 380 - y);
-              });
-              c.stroke();
-              c.fillStyle = '#4ac0b0';
-              pts.forEach((y, i) => {
-                c.beginPath(); c.arc(40 + i * 80, 380 - y, 10, 0, 6.3); c.fill();
-              });
-            } else if (type === 'slide') {
-              c.fillStyle = '#1a2040'; c.fillRect(0, 0, 640, 400);
-              c.fillStyle = '#ffd9a0'; c.font = 'bold 42px Inter'; c.fillText('PROBLEM SOLVING', 40, 100);
-              c.fillStyle = '#88bbff'; c.font = '26px Inter';
-              ['1. Understand', '2. Break down', '3. Prompt clearly', '4. Verify'].forEach((s, i) =>
-                c.fillText(s, 60, 180 + i * 48)
-              );
+          // Timeline Storyboard dengan jangkar kata kunci cerdas (otomatis adaptif ke SRT apa saja)
+          export const SHOTS: Shot[] = [
+            {
+              d: 1.8,
+              cam: (p) => camOrbit([0, 1.32, 1.8], 2.55, 2.15, -0.58, 0.32, 1.62, 1.46, 56, 52, eio(p), 0.025),
+              Scene: S1_Loud,
+              grade: {tint: '#181038', ti: 0.12, vig: 0.56},
+            },
+            {
+              d: 2.5,
+              at: 'wrong',
+              cam: (p) => {
+                const fov = lerp(50, 74, eio(p));
+                const dist = 0.85 / Math.tan((fov * PI) / 360);
+                return {p: [lerp(0.18, -0.12, p), 1.34, 2.25 - dist], l: [0, 1.32, 2.25], fov, roll: lerp(-0.07, 0.06, eio(p))};
+              },
+              Scene: S2_Backlash,
+              grade: {tint: '#ff1f4a', ti: 0.14, vig: 0.72, flash: 0.45, lines: (p) => (p > 0.2 ? 0.55 : 0)},
+              hh: 0.011,
+            },
+            {
+              d: 4.1,
+              at: 'tried',
+              cam: (p) => camOrbit([0, 1.24, 1.95], 2.25, 1.85, 0.85, -0.45, 1.58, 1.36, 54, 48, eio(p), -0.015),
+              Scene: S3_Frustrated,
+              grade: {tint: '#121c3a', ti: 0.16, vig: 0.6},
+            },
+            {
+              d: 2.4,
+              at: 'stopped',
+              cam: (p) => camLerp({p: [0.55, 1.38, 0.42], l: [0, 1.28, 2.25], fov: 50}, {p: [0.08, 1.42, 0.78], l: [0, 1.35, 2.25], fov: 46}, eo3(p)),
+              Scene: S4_PauseClarity,
+              grade: {tint: '#0d2e4a', ti: 0.1, vig: 0.5, flash: 0.35},
+            },
+            {
+              d: 2.6,
+              at: 'asked',
+              cam: (p) => camOrbit([0, 1.45, 1.72], 2.38, 2.05, -0.68, 0.62, 1.68, 1.56, 54, 50, eio(p), 0.015),
+              Scene: S5_AIMatrix,
+              grade: {tint: '#0c2848', ti: 0.08, vig: 0.48},
+            },
+            {
+              d: 3.0,
+              at: 'comments',
+              cam: (p) => camOrbit([0.1, 1.44, 1.75], 2.45, 2.1, 0.55, -0.48, 1.18, 1.76, 56, 50, eio(p), 0),
+              Scene: S6_Growth,
+              grade: {tint: '#ffd280', ti: 0.06, vig: 0.42, flash: 0.3},
+            },
+            {
+              d: 4.0,
+              at: 'reputation',
+              cam: (p) => camLerp({p: [-0.35, 1.38, 4.15], l: [0, 1.36, 2.25], fov: 48, roll: -0.01}, {p: [0.12, 1.44, 3.35], l: [0, 1.42, 2.25], fov: 44, roll: 0.01}, eo3(p)),
+              Scene: S7_HeroFinale,
+              grade: {tint: '#ffc870', ti: 0.07, vig: 0.44},
+              hh: 0.005,
+            },
+          ];
+          EOF_FILE
+
+          cat > _reel/src/timeline.ts <<'EOF_FILE'
+          import {SHOTS} from './shots';
+          import cap from './captions.json';
+
+          export const TOTAL_S: number = (cap as any).totalS || 10;
+          export const TOTAL_FRAMES: number = (cap as any).totalFrames || Math.max(30, Math.ceil(TOTAL_S * 30));
+
+          const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+          export type TShot = (typeof SHOTS)[number] & {a: number; D: number; dd: number};
+
+          export const TL: TShot[] = (() => {
+            const n = SHOTS.length;
+            if (!n) return [];
+            const words: {w: string; s: number}[] = (cap as any).words || [];
+            const anchor: (number | null)[] = Array(n).fill(null);
+            anchor[0] = 0;
+            let wi = 0;
+
+            for (let i = 1; i < n; i++) {
+              const at = SHOTS[i].at;
+              if (typeof at === 'string') {
+                const q = norm(at);
+                for (let k = wi; k < words.length; k++) {
+                  if (norm(words[k].w) === q) {
+                    anchor[i] = words[k].s;
+                    wi = k + 1;
+                    break;
+                  }
+                }
+              }
             }
-            const t = new THREE.CanvasTexture(cv);
-            t.colorSpace = THREE.SRGBColorSpace;
-            t.anisotropy = 8;
-            screenCache.set(type, t);
-            return t;
-          };
 
-          export const Monitor: React.FC<{pos: V3; rot?: V3; kind: string; s?: number}> = ({
-            pos, rot = [0, 0, 0], kind, s = 1,
-          }) => {
-            const tex = useMemo(() => makeScreen(kind), [kind]);
-            const screenMat = useMemo(() => new THREE.MeshBasicMaterial({map: tex, toneMapped: false}), [tex]);
-            return (
-              <group position={pos} rotation={rot} scale={s}>
-                <mesh material={MAT('#0a0a12', {roughness: 0.15, metalness: 0.4, clearcoat: 0.8})} castShadow>
-                  <boxGeometry args={[0.66, 0.44, 0.03]} />
-                </mesh>
-                <mesh position={[0, 0, 0.017]} material={screenMat}>
-                  <planeGeometry args={[0.62, 0.40]} />
-                </mesh>
-                <mesh position={[0, -0.23, 0]} material={MAT('#1a1a22', {metalness: 0.9, roughness: 0.25})}>
-                  <cylinderGeometry args={[0.02, 0.03, 0.06, 16]} />
-                </mesh>
-              </group>
-            );
-          };
+            let last = 0;
+            for (let i = 1; i < n; i++) {
+              if (anchor[i] != null) {
+                if ((anchor[i] as number) < last + 0.35) anchor[i] = null;
+                else last = anchor[i] as number;
+              }
+            }
 
-          export const WallArt: React.FC<{kind: string; pos: V3; w: number}> = ({kind, pos, w}) => {
-            const tex = useMemo(() => makeScreen(kind), [kind]);
-            const screenMat = useMemo(() => new THREE.MeshBasicMaterial({map: tex, toneMapped: false}), [tex]);
-            const h = w * 0.625;
-            return (
-              <group position={pos}>
-                <mesh material={MAT('#2a2038', {roughness: 0.5})}>
-                  <boxGeometry args={[w + 0.05, h + 0.05, 0.02]} />
-                </mesh>
-                <mesh position={[0, 0, 0.012]} material={screenMat}>
-                  <planeGeometry args={[w, h]} />
-                </mesh>
-              </group>
-            );
-          };
-          EOF
+            const idx: number[] = [];
+            anchor.forEach((a, i) => a != null && idx.push(i));
+            idx.push(n);
 
-          cat > src/caption.tsx <<'EOF'
+            const starts: number[] = Array(n).fill(0);
+            const ends: number[] = Array(n).fill(0);
+            for (let g = 0; g < idx.length - 1; g++) {
+              const a = idx[g];
+              const b = idx[g + 1];
+              const t0 = anchor[a] as number;
+              const t1 = b < n ? (anchor[b] as number) : TOTAL_S;
+              const wsum = SHOTS.slice(a, b).reduce((acc, s) => acc + s.d, 0);
+              let t = t0;
+              for (let i = a; i < b; i++) {
+                starts[i] = t;
+                t += ((t1 - t0) * SHOTS[i].d) / wsum;
+                ends[i] = t;
+              }
+            }
+            return SHOTS.map((s, i) => ({...s, a: starts[i], D: Math.max(0.05, ends[i] - starts[i]), dd: s.d}));
+          })();
+          EOF_FILE
+
+          cat > _reel/src/Caption.tsx <<'EOF_FILE'
           import React from 'react';
           import {useVideoConfig} from 'remotion';
-          import {TL} from './timeline';
+          import cap from './captions.json';
+          import {clamp, eo3} from './lib/core';
+
+          type Cue = {id: number; start: number; end: number; text: string};
+          type Word = {w: string; s: number; e: number; cueId: number};
 
           export const Captions: React.FC<{t: number}> = ({t}) => {
             const {width, height} = useVideoConfig();
-            let cur = '';
-            for (const s of TL) {
-              if (t >= s.a && t < s.a + s.D) {
-                cur = s.text;
+            const cues: Cue[] = (cap as any).cues || [];
+            const words: Word[] = (cap as any).words || [];
+
+            let activeCue: Cue | null = null;
+            for (const c of cues) {
+              if (t >= c.start && t <= c.end + 0.08) {
+                activeCue = c;
                 break;
               }
             }
-            if (!cur) return null;
-            const size = Math.min(72 * (width / 1080), (width * 0.9) / Math.max(8, cur.length * 0.62));
+            if (!activeCue) return null;
+
+            const cueWords = words.filter((w) => w.cueId === activeCue!.id);
+            const age = t - activeCue.start;
+            const pop = eo3(clamp(age / 0.14));
+            const scale = 0.88 + pop * 0.12;
+            const fontSize = Math.min(72 * (width / 1080), (width * 0.84) / Math.max(8, activeCue.text.length * 0.58));
+
             return (
               <div
                 style={{
                   position: 'absolute',
                   left: 0,
                   right: 0,
-                  top: height * 0.75,
-                  transform: 'translateY(-50%)',
+                  top: height * 0.76,
+                  transform: `translateY(-50%) scale(${scale.toFixed(4)})`,
                   textAlign: 'center',
-                  padding: '0 36px',
+                  padding: '0 52px',
+                  pointerEvents: 'none',
                 }}
               >
-                <span
+                <div
                   style={{
-                    fontFamily: 'Montserrat, Inter, sans-serif',
-                    fontWeight: 800,
-                    fontSize: size,
-                    lineHeight: 1.15,
-                    color: '#fff',
-                    textShadow: '0 0 8px #000, 0 4px 0 rgba(0,0,0,.85), 0 8px 12px rgba(0,0,0,.5)',
+                    display: 'inline-flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'center',
+                    gap: '12px',
+                    padding: '14px 28px',
+                    borderRadius: 22,
+                    background: 'rgba(8, 12, 24, 0.56)',
+                    backdropFilter: 'blur(8px)',
+                    border: '1.5px solid rgba(255,255,255,0.14)',
+                    boxShadow: '0 14px 34px rgba(0,0,0,0.55)',
                   }}
                 >
-                  {cur}
-                </span>
+                  {cueWords.map((w, i) => {
+                    const isActive = t >= w.s - 0.02 && t <= w.e + 0.04;
+                    return (
+                      <span
+                        key={i}
+                        style={{
+                          fontFamily: 'Montserrat, Inter, sans-serif',
+                          fontWeight: 800,
+                          fontSize,
+                          lineHeight: 1.12,
+                          letterSpacing: '-0.4px',
+                          color: isActive ? '#ffd466' : '#ffffff',
+                          textShadow: isActive
+                            ? '0 0 18px rgba(255,212,102,0.55), 0 4px 10px rgba(0,0,0,0.9)'
+                            : '0 4px 10px rgba(0,0,0,0.9)',
+                          transform: isActive ? 'scale(1.06)' : 'scale(1)',
+                          display: 'inline-block',
+                        }}
+                      >
+                        {w.w}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
             );
           };
-          EOF
+          EOF_FILE
 
-          cat > src/Reel.tsx <<'EOF'
-          import React from 'react';
+          cat > _reel/src/fonts.ts <<'EOF_FILE'
+          export const loadFonts = async () => {
+            const d: any = document;
+            await Promise.all([
+              d.fonts.load('800 48px "Montserrat"', 'Aa0123456789').catch(() => null),
+              d.fonts.load('700 40px "Space Grotesk"', 'Aa0123456789').catch(() => null),
+              d.fonts.load('600 32px "Inter"', 'Aa0123456789').catch(() => null),
+            ]);
+            await d.fonts.ready;
+          };
+          EOF_FILE
+
+          cat > _reel/src/Reel.tsx <<'EOF_FILE'
+          import React, {useLayoutEffect} from 'react';
           import * as THREE from 'three';
           import {AbsoluteFill, useCurrentFrame, useVideoConfig, delayRender, continueRender} from 'remotion';
           import {ThreeCanvas} from '@remotion/three';
           import {useThree} from '@react-three/fiber';
           import {TL, TOTAL_S} from './timeline';
           import {CamSpec, clamp, handheld} from './lib/core';
-          import {Captions} from './caption';
+          import {Captions} from './Caption';
           import {loadFonts} from './fonts';
 
-          const Rig: React.FC<{cam: CamSpec}> = ({cam}) => {
+          const CameraRig: React.FC<{cam: CamSpec}> = ({cam}) => {
             const {camera} = useThree();
-            React.useLayoutEffect(() => {
+            useLayoutEffect(() => {
               const c = camera as THREE.PerspectiveCamera;
               c.position.set(...cam.p);
               c.up.set(0, 1, 0);
@@ -652,45 +2445,55 @@ jobs:
               c.rotateZ(cam.roll || 0);
               c.fov = cam.fov;
               c.near = 0.05;
-              c.far = 100;
+              c.far = 60;
               c.updateProjectionMatrix();
             });
             return null;
           };
 
-          const cameraFor = (idx: number): CamSpec => {
-            const sway = Math.sin(idx * 0.7) * 0.2;
-            const fov = 44 + 6 * Math.sin(idx * 0.9);
-            const z = 4.6 - 0.6 * Math.sin(idx * 1.3);
-            return {p: [sway, 1.5, z], l: [0, 1.15, 2.2], fov, roll: (idx % 2 ? 1 : -1) * 0.02};
+          const speedLines = (t: number, n = 28) => {
+            let d = '';
+            for (let i = 0; i < n; i++) {
+              const a = (i / n) * Math.PI * 2 + Math.sin(i * 7.7) * 0.2;
+              const r0 = 340 + ((t * 9 + i) % 3) * 24 + (Math.sin(i * 3.1) + 1) * 90;
+              const r1 = r0 + 260 + (Math.sin(i * 5.3) + 1) * 200;
+              d += `M${540 + Math.cos(a) * r0} ${960 + Math.sin(a) * r0 * 1.45}L${540 + Math.cos(a) * r1} ${960 + Math.sin(a) * r1 * 1.45}`;
+            }
+            return d;
           };
 
           export const Reel: React.FC = () => {
             const [ready, setReady] = React.useState(false);
-            const [h] = React.useState(() => delayRender('fonts'));
+            const [hnd] = React.useState(() => delayRender('fonts'));
             React.useEffect(() => {
               loadFonts()
                 .then(() => setReady(true))
                 .catch(() => setReady(true))
-                .finally(() => continueRender(h));
-            }, [h]);
+                .finally(() => continueRender(hnd));
+            }, [hnd]);
 
             const f = useCurrentFrame();
             const {width, height, fps} = useVideoConfig();
             const t = Math.min(f / fps, TOTAL_S - 0.001);
-            if (!ready) return null;
+            if (!ready || !TL.length) return null;
 
-            let idx = 0;
-            for (let i = 0; i < TL.length; i++) {
-              if (t >= TL[i].a) idx = i;
+            let sh = TL[TL.length - 1];
+            for (const s of TL) {
+              if (t >= s.a && t < s.a + s.D) {
+                sh = s;
+                break;
+              }
             }
-            const sh = TL[idx];
-            const p = clamp((t - sh.a) / sh.D, 0, 1);
-            const u = Math.max(0, t - sh.a);
-            const cam = handheld(cameraFor(idx), t, 0.006);
+            const ua = Math.max(0, t - sh.a);
+            const p = clamp(ua / sh.D);
+            const u = p * sh.dd;
+            const cam = handheld(sh.cam(p, u), t, sh.hh ?? 0.0065);
+            const g = sh.grade || {};
+            const flash = g.flash ? Math.max(0, 1 - ua / 0.22) * g.flash : 0;
+            const lines = g.lines ? g.lines(p) : 0;
 
             return (
-              <AbsoluteFill style={{background: '#000'}}>
+              <AbsoluteFill style={{background: '#05070f'}}>
                 <ThreeCanvas
                   width={width}
                   height={height}
@@ -698,23 +2501,30 @@ jobs:
                   gl={{
                     antialias: true,
                     toneMapping: THREE.ACESFilmicToneMapping,
-                    toneMappingExposure: 1.1,
+                    toneMappingExposure: 1.12,
                     preserveDrawingBuffer: true,
                   }}
-                  camera={{fov: cam.fov, position: cam.p, near: 0.05, far: 100}}
+                  camera={{fov: cam.fov, position: cam.p, near: 0.05, far: 60}}
                 >
-                  <Rig cam={cam} />
+                  <CameraRig cam={cam} />
                   <sh.Scene p={p} u={u} />
                 </ThreeCanvas>
-                <AbsoluteFill style={{background: 'radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%)'}} />
-                <AbsoluteFill style={{background: 'linear-gradient(to bottom, rgba(255,255,255,.06), rgba(0,0,0,0) 40%, rgba(0,0,0,.22))'}} />
+                {g.tint && <AbsoluteFill style={{background: g.tint, opacity: g.ti ?? 0.1, mixBlendMode: 'multiply'}} />}
+                <AbsoluteFill style={{background: 'linear-gradient(to bottom, rgba(255,255,255,0.05), rgba(0,0,0,0) 42%, rgba(0,0,0,0.32))'}} />
+                <AbsoluteFill style={{background: `radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 48%, rgba(0,0,0,${g.vig ?? 0.52}) 100%)`}} />
+                {lines > 0 && (
+                  <svg width={width} height={height} style={{position: 'absolute', inset: 0, opacity: lines}}>
+                    <path d={speedLines(u)} stroke="#ff5577" strokeWidth="4" strokeLinecap="round" fill="none" opacity="0.55" />
+                  </svg>
+                )}
+                {flash > 0 && <AbsoluteFill style={{background: '#ffffff', opacity: flash}} />}
                 <Captions t={t} />
               </AbsoluteFill>
             );
           };
-          EOF
+          EOF_FILE
 
-          cat > src/Root.tsx <<'EOF'
+          cat > _reel/src/Root.tsx <<'EOF_FILE'
           import React from 'react';
           import {Composition} from 'remotion';
           import {Reel} from './Reel';
@@ -730,227 +2540,46 @@ jobs:
               height={1920}
             />
           );
-          EOF
+          EOF_FILE
 
-      - name: Parse SRT & generate scenes + metadata
+          cat > _reel/src/index.ts <<'EOF_FILE'
+          import '@fontsource/montserrat/800.css';
+          import '@fontsource/inter/500.css';
+          import '@fontsource/inter/600.css';
+          import '@fontsource/inter/700.css';
+          import '@fontsource/space-grotesk/700.css';
+          import {registerRoot} from 'remotion';
+          import {Root} from './Root';
+
+          registerRoot(Root);
+          EOF_FILE
+
+      - name: Parse SRT & synthesize procedural SFX mix
+        working-directory: _reel
         run: |
-          set -e
-          node - <<'NODE'
-          const fs = require('fs');
-          const { execFileSync } = require('child_process');
-
-          const srt = fs.readFileSync('build/narration.srt', 'utf8').replace(/\r/g, '');
-          const blocks = [];
-          const re = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})([\s\S]*?)(?=\n{2,}|\n*$)/g;
-          let m;
-          while ((m = re.exec(srt)) !== null) {
-            const s = (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000;
-            const e = (+m[5]) * 3600 + (+m[6]) * 60 + (+m[7]) + (+m[8]) / 1000;
-            const text = (m[9] || '').trim().replace(/\s+/g, ' ');
-            if (text && e > s) blocks.push({ start: s, end: e, text });
-          }
-          if (!blocks.length) {
-            console.error('SRT kosong / tidak valid');
-            process.exit(1);
-          }
-
-          const audioDur = parseFloat(
-            execFileSync('ffprobe', [
-              '-v', 'error',
-              '-show_entries', 'format=duration',
-              '-of', 'default=noprint_wrappers=1:nokey=1',
-              'public/narration.wav',
-            ]).toString().trim()
-          ) || 0;
-
-          const srtEnd = blocks[blocks.length - 1].end;
-          const totalS = Math.max(srtEnd, audioDur) + 0.6;
-          const totalFrames = Math.max(30, Math.ceil(totalS * 30));
-
-          console.log(`blocks=${blocks.length} srtEnd=${srtEnd.toFixed(2)}s audioDur=${audioDur.toFixed(2)}s totalFrames=${totalFrames}`);
-          fs.writeFileSync('build/meta.json', JSON.stringify({ blocks, totalS, totalFrames }, null, 2));
-
-          fs.writeFileSync(
-            'src/blocks.generated.tsx',
-            'import React from "react";\n' +
-            'import {Character, POSE} from "./lib/Character";\n' +
-            'import {Room, Lights, Desk, Chair, Monitor, WallArt} from "./lib/Set";\n' +
-            'const SceneBase: React.FC<{children: React.ReactNode}> = ({children}) => (\n' +
-            '  <>\n' +
-            '    <color attach="background" args={["#1a1626"]} />\n' +
-            '    <Lights sun={1.4} amb={0.4} tint="#ffd6a0" />\n' +
-            '    <Room w={8} d={8} h={3.2} wall="#3a3052" floor="#2a2438" />\n' +
-            '    {children}\n' +
-            '  </>\n' +
-            ');\n' +
-            'export type Block = {start: number; end: number; text: string};\n' +
-            `export const TOTAL_S = ${totalS.toFixed(4)};\n` +
-            `export const TOTAL_FRAMES = ${totalFrames};\n` +
-            'export const BLOCKS: Block[] = ' + JSON.stringify(blocks) + ';\n' +
-            'export const SceneFor = (text: string): React.FC<{p: number; u: number}> => ({u}) => {\n' +
-            '  const hasMeeting = /app|resign|phone|stranger|sunglasses/i.test(text);\n' +
-            '  const hasChart = /trend|spread|office|money/i.test(text);\n' +
-            '  const hasRelief = /free|calm|tired|knock|fixes/i.test(text);\n' +
-            '  if (hasMeeting) return (\n' +
-            '    <SceneBase>\n' +
-            '      <Desk pos={[0,0,2.2]} w={1.8} d={0.9} col="#3a2a4a" />\n' +
-            '      <Monitor pos={[0,0.77,2.2]} kind="chat" s={1.1} />\n' +
-            '      <Chair pos={[0,0,1.8]} rot={Math.PI} />\n' +
-            '      <Character id="u1" pos={[0,0,1.8]} rotY={0} pose={POSE.sit} t={u}\n' +
-            '        wL={[-0.22,0.83,-0.25]} wR={[0.22,0.83,-0.25]}\n' +
-            '        fL={[-0.12,0.06,0.05]} fR={[0.12,0.06,0.05]}\n' +
-            '        top="#e08a5a" expr="shock" />\n' +
-            '    </SceneBase>\n' +
-            '  );\n' +
-            '  if (hasChart) return (\n' +
-            '    <SceneBase>\n' +
-            '      <WallArt kind="chart" pos={[0,1.6,0.06]} w={1.6} />\n' +
-            '      <Character id="u2" pos={[-0.6,0,2.2]} rotY={0.3} pose={POSE.cheer} t={u} top="#4ac0b0" expr="happy" />\n' +
-            '    </SceneBase>\n' +
-            '  );\n' +
-            '  if (hasRelief) return (\n' +
-            '    <SceneBase>\n' +
-            '      <Desk pos={[0,0,2.2]} w={1.8} d={0.9} col="#3a2a4a" />\n' +
-            '      <Chair pos={[0,0,1.8]} rot={Math.PI} />\n' +
-            '      <Character id="u1" pos={[0,0,1.8]} rotY={0} pose={POSE.sit} t={u}\n' +
-            '        wL={[-0.22,0.83,-0.25]} wR={[0.22,0.83,-0.25]}\n' +
-            '        fL={[-0.12,0.06,0.05]} fR={[0.12,0.06,0.05]}\n' +
-            '        top="#e08a5a" expr="think" />\n' +
-            '    </SceneBase>\n' +
-            '  );\n' +
-            '  return (\n' +
-            '    <SceneBase>\n' +
-            '      <Desk pos={[0,0,2.2]} w={1.6} d={0.8} col="#3a2a4a" />\n' +
-            '      <Monitor pos={[0,0.77,2.2]} kind="slide" s={0.95} />\n' +
-            '      <Chair pos={[0,0,1.8]} rot={Math.PI} />\n' +
-            '      <Character id="u1" pos={[0,0,1.8]} rotY={0} pose={POSE.sit} t={u}\n' +
-            '        wL={[-0.2,0.83,-0.25]} wR={[0.2,0.83,-0.25]}\n' +
-            '        fL={[-0.12,0.06,0.05]} fR={[0.12,0.06,0.05]}\n' +
-            '        top="#e08a5a" expr="neutral" />\n' +
-            '    </SceneBase>\n' +
-            '  );\n' +
-            '};\n'
-          );
-          NODE
-
-          cat > src/timeline.ts <<'EOF'
-          import React from 'react';
-          import {BLOCKS, SceneFor, Block, TOTAL_S, TOTAL_FRAMES} from './blocks.generated';
-
-          export type TLEntry = {a: number; D: number; text: string; Scene: React.FC<{p: number; u: number}>};
-          export const TL: TLEntry[] = BLOCKS.map((b: Block) => ({
-            a: b.start,
-            D: Math.max(0.01, b.end - b.start),
-            text: b.text,
-            Scene: SceneFor(b.text),
-          }));
-          export {BLOCKS, TOTAL_S, TOTAL_FRAMES};
-          EOF
-
-      - name: Synthesize stereo SFX assets
-        run: |
-          set -e
-          mkdir -p build/sfx
-          ffmpeg -v error -y -f lavfi -i "anoisesrc=d=0.35:c=pink:r=48000:a=0.3" -af "highpass=f=300,lowpass=f=3000,afade=t=in:d=0.03,afade=t=out:st=0.25:d=0.1,volume=2.5" -ac 2 -ar 48000 build/sfx/whoosh.wav
-          ffmpeg -v error -y -f lavfi -i "sine=f=1800:d=0.08:r=48000" -af "afade=t=out:st=0.02:d=0.06,volume=1.8" -ac 2 -ar 48000 build/sfx/click.wav
-          ffmpeg -v error -y -f lavfi -i "sine=f=880:d=0.12:r=48000" -f lavfi -i "sine=f=1320:d=0.13:r=48000" -filter_complex "[0][1]concat=n=2:v=0:a=1,afade=t=out:st=0.18:d=0.07,volume=1.6" -ac 2 -ar 48000 build/sfx/notif.wav
-          ffmpeg -v error -y -f lavfi -i "sine=f=880:d=0.6:r=48000" -f lavfi -i "sine=f=1108:d=0.6:r=48000" -f lavfi -i "sine=f=1320:d=0.6:r=48000" -filter_complex "[0][1][2]amix=inputs=3:duration=longest:normalize=0,afade=t=out:st=0.3:d=0.3,volume=0.4" -ac 2 -ar 48000 build/sfx/ding.wav
-          ffmpeg -v error -y -f lavfi -i "anoisesrc=d=1.2:c=white:r=48000:a=0.25" -af "highpass=f=800,lowpass=f=6000,afade=t=in:d=0.9,afade=t=out:st=1.1:d=0.1,volume=2.2" -ac 2 -ar 48000 build/sfx/riser.wav
-          ffmpeg -v error -y -f lavfi -i "sine=f=60:d=0.5:r=48000" -af "afade=t=out:st=0.05:d=0.45,volume=3.5" -ac 2 -ar 48000 build/sfx/impact.wav
-          ls -lh build/sfx
-
-      - name: Mix narration + SFX safely
-        run: |
-          set -e
-          node - <<'NODE'
-          const fs = require('fs');
-          const { execFileSync } = require('child_process');
-
-          const { blocks } = JSON.parse(fs.readFileSync('build/meta.json', 'utf8'));
-          const cues = [];
-
-          blocks.forEach((b) => {
-            cues.push({ file: 'whoosh.wav', at: Math.max(0, b.start - 0.05), vol: 0.35 });
-            if (/app|phone|chat|message/i.test(b.text)) cues.push({ file: 'notif.wav', at: b.start + 0.15, vol: 0.35 });
-            if (/click|type|prompt/i.test(b.text)) cues.push({ file: 'click.wav', at: b.start + 0.1, vol: 0.4 });
-            if (/free|calm|works|done|solution|solved/i.test(b.text)) cues.push({ file: 'ding.wav', at: b.start + 0.3, vol: 0.4 });
-            if (/money|night|alone|climax|moment/i.test(b.text)) {
-              cues.push({ file: 'riser.wav', at: Math.max(0, b.start - 0.6), vol: 0.35 });
-              cues.push({ file: 'impact.wav', at: b.start, vol: 0.5 });
-            }
-          });
-
-          if (cues.length === 0) {
-            fs.copyFileSync('public/narration.wav', 'public/mix.wav');
-            process.exit(0);
-          }
-
-          const usedFiles = [...new Set(cues.map((c) => c.file))];
-          const args = ['-v', 'error', '-y', '-i', 'public/narration.wav'];
-          usedFiles.forEach((f) => args.push('-i', `build/sfx/${f}`));
-
-          const filterParts = [];
-          const mixLabels = ['[0:a]'];
-          let sIdx = 0;
-
-          usedFiles.forEach((file, uIdx) => {
-            const inIdx = uIdx + 1;
-            const fileCues = cues.filter((c) => c.file === file);
-            if (fileCues.length === 1) {
-              const c = fileCues[0];
-              filterParts.push(`[${inIdx}:a]adelay=${Math.round(c.at * 1000)}:all=1,volume=${c.vol}[s${sIdx}]`);
-              mixLabels.push(`[s${sIdx}]`);
-              sIdx++;
-            } else {
-              const splitOuts = fileCues.map((_, k) => `[sp_${uIdx}_${k}]`);
-              filterParts.push(`[${inIdx}:a]asplit=${fileCues.length}${splitOuts.join('')}`);
-              fileCues.forEach((c, k) => {
-                filterParts.push(`${splitOuts[k]}adelay=${Math.round(c.at * 1000)}:all=1,volume=${c.vol}[s${sIdx}]`);
-                mixLabels.push(`[s${sIdx}]`);
-                sIdx++;
-              });
-            }
-          });
-
-          filterParts.push(
-            `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
-          );
-
-          fs.writeFileSync('build/mix.filter', filterParts.join(';'));
-          args.push(
-            '-filter_complex_script', 'build/mix.filter',
-            '-map', '[aout]',
-            '-ac', '2',
-            '-ar', '48000',
-            '-c:a', 'pcm_s16le',
-            'public/mix.wav'
-          );
-
-          execFileSync('ffmpeg', args, { stdio: 'inherit' });
-          NODE
+          set -euo pipefail
+          node scripts/parse_srt.mjs
+          node scripts/mix_sfx.mjs
           ffprobe -v error -show_entries format=duration -of default=nw=1 public/mix.wav
 
-      - name: Install Node packages & bundle Remotion once
+      - name: Install npm packages & Chromium
+        working-directory: _reel
         run: |
-          set -e
+          set -euo pipefail
           npm install --no-audit --no-fund
-          npx remotion browser ensure
+          npx --yes playwright install --with-deps chromium
+          CH="$(find "$HOME/.cache/ms-playwright" -type f -name chrome -path '*chromium-*' | head -1)"
+          test -x "$CH"
+          echo "CHROME=$CH" >> "$GITHUB_ENV"
           npx remotion bundle src/index.ts --out-dir=build/bundle
 
-      - name: Render preview frame
+      - name: Render 3D video in chunks & mux SFX audio
+        working-directory: _reel
         run: |
-          set -e
-          FRAMES=$(node -p "require('./build/meta.json').totalFrames")
-          TEST_FRAME=$(( FRAMES > 30 ? 30 : 0 ))
-          npx remotion still build/bundle Reel out/test.png --frame=$TEST_FRAME --gl=swangle --concurrency=1 --log=info
-          ls -lh out/test.png
-
-      - name: Render video in chunks & concat
-        run: |
-          set -e
-          FRAMES=$(node -p "require('./build/meta.json').totalFrames")
+          set -euo pipefail
+          FRAMES=$(node -p "require('./src/captions.json').totalFrames")
           echo "TOTAL_FRAMES=$FRAMES"
-          mkdir -p chunks
+          mkdir -p chunks out
           : > chunks/list.txt
 
           CHUNK=150
@@ -961,12 +2590,12 @@ jobs:
             [ $e -ge $FRAMES ] && e=$((FRAMES - 1))
             name="c_$(printf %04d $i).mp4"
             f="chunks/$name"
-
             if [ ! -f "$f" ]; then
               echo "Rendering chunk $i (frames $s-$e)..."
               npx remotion render build/bundle Reel "chunks/tmp_$i.mp4" \
                 --frames="$s-$e" \
                 --muted \
+                --browser-executable="$CHROME" \
                 --gl=swangle \
                 --concurrency=2 \
                 --codec=h264 \
@@ -975,17 +2604,12 @@ jobs:
                 && mv "chunks/tmp_$i.mp4" "$f" \
                 || { echo "GAGAL di chunk $i"; cat "chunks/log_$i.txt"; exit 1; }
             fi
-
             printf "file '%s'\n" "$name" >> chunks/list.txt
             i=$((i + 1))
             s=$((e + 1))
           done
 
           ffmpeg -v error -y -f concat -safe 0 -i chunks/list.txt -c copy out/video_silent.mp4
-
-      - name: Mux final video + audio
-        run: |
-          set -e
           ffmpeg -v error -y \
             -i out/video_silent.mp4 \
             -i public/mix.wav \
@@ -994,13 +2618,33 @@ jobs:
             -c:a aac -b:a 192k \
             -movflags +faststart \
             -shortest \
-            "out/$IN_NAME.mp4"
-          ffprobe -v error -show_entries format=duration -show_entries stream=codec_type,width,height -of default=nw=1 "out/$IN_NAME.mp4"
+            out/reel.mp4
+          rm -f out/video_silent.mp4
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_type,width,height -of default=nw=1 out/reel.mp4
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reel-3d-srt
-          path: |
-            out/${{ env.IN_NAME }}.mp4
-            out/test.png
-          retention-days: 7
+      - name: Publish to GitHub Release
+        working-directory: _reel
+        run: |
+          set -euo pipefail
+          TAG="video-${GITHUB_RUN_NUMBER}"
+          FILE="out/reel.mp4"
+          test -f "$FILE"
+          DUR="$(node -p "require('./src/captions.json').duration")"
+          CUES="$(node -p "require('./src/captions.json').cues.length")"
+          cat > notes.md <<NOTES
+          Video 3D Pro dibuat oleh workflow **Render Reel 3D Pro** (run #${GITHUB_RUN_NUMBER}).
+
+          - Audio: \`${IN_AUDIO}\`
+          - SRT: \`${IN_SRT}\`
+          - Durasi: ${DUR} detik (${CUES} segmen SRT)
+          - Commit: ${GITHUB_SHA}
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FILE" --clobber
+          else
+            gh release create "$TAG" "$FILE" --title "Reel 3D Pro (${TAG})" --notes-file notes.md
+          fi
+          URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          echo "### Video 3D Pro siap" >> "$GITHUB_STEP_SUMMARY"
+          echo "[$URL]($URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: $URL"
