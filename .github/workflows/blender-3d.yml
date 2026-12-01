@@ -25,7 +25,7 @@ jobs:
   # JOB 0: UNDUH BLENDER SEKALI SAJA & SIMPAN KE CACHE (ANTI-403)
   # ============================================================================
   prepare-blender:
-    name: Prepare & Cache Blender ${{ env.BLENDER_VERSION }}
+    name: Prepare & Cache Blender 
     runs-on: ubuntu-latest
 
     steps:
