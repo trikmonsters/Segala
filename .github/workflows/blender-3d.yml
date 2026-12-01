@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       samples:
-        description: "Cycles samples per frame (32-64 cepat untuk CPU GHA, 128-256 untuk GPU/final)"
+        description: "Cycles samples per frame (32-48 cepat untuk CPU GHA, 128-256 untuk GPU/final)"
         required: false
-        default: "48"
+        default: "32"
       resolution_scale:
         description: "Skala resolusi 1080p (50 = 540p tes cepat, 100 = Full HD 1080p)"
         required: false
@@ -66,19 +66,23 @@ jobs:
           import os
           import random
 
-          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "48"))
+          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "32"))
           RES_PERCENT = int(os.environ.get("RENDER_SCALE", "100"))
           FPS = int(os.environ.get("RENDER_FPS", "30"))
           TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "210"))
 
+          def enable_nodes_if_needed(datablock):
+              if bpy.app.version[0] < 5 and hasattr(datablock, "use_nodes"):
+                  datablock.use_nodes = True
+
           def configure_ultra_realistic_cycles(scene):
               scene.render.engine = 'CYCLES'
-              scene.cycles.device = 'CPU'  # Standar GHA runner memakai CPU
+              scene.cycles.device = 'CPU'
 
-              # Sampling & OpenImageDenoise (OIDN) untuk hasil halus tanpa GPU RTX
+              # Sampling & OpenImageDenoise (OIDN)
               scene.cycles.samples = SAMPLES
               scene.cycles.use_adaptive_sampling = True
-              scene.cycles.adaptive_threshold = 0.02
+              scene.cycles.adaptive_threshold = 0.025
               scene.cycles.use_denoising = True
               if hasattr(scene.cycles, "denoiser"):
                   scene.cycles.denoiser = 'OPENIMAGEDENOISE'
@@ -87,15 +91,15 @@ jobs:
               if hasattr(scene.cycles, "denoising_prefilter"):
                   scene.cycles.denoising_prefilter = 'ACCURATE'
 
-              # Realistik light bounces (pantulan cahaya antar objek/daun/tanah)
+              # Pantulan cahaya realistis
               scene.cycles.max_bounces = 8
               scene.cycles.diffuse_bounces = 4
               scene.cycles.glossy_bounces = 4
               scene.cycles.transmission_bounces = 6
               scene.cycles.transparent_max_bounces = 8
-              scene.cycles.volume_bounces = 1
+              scene.cycles.volume_bounces = 0
 
-              # Color Management AgX (standar film realistis Blender modern)
+              # Color Management AgX
               try:
                   scene.view_settings.view_transform = 'AgX'
                   scene.view_settings.look = 'AgX - Medium High Contrast'
@@ -103,7 +107,7 @@ jobs:
                   pass
               scene.view_settings.exposure = 0.0
 
-              # Resolusi & Motion Blur Sinematik
+              # Resolusi & Motion Blur
               scene.render.resolution_x = 1920
               scene.render.resolution_y = 1080
               scene.render.resolution_percentage = RES_PERCENT
@@ -118,45 +122,54 @@ jobs:
           def build_fallback_demo_village(scene):
               """
               Dipakai HANYA jika file scene/desa.blend belum ada di repo.
-              Menggunakan Nishita Sky + Volumetric Fog + PBR + Camera DoF
-              untuk mendemonstrasikan pipeline render desa 7 detik.
+              Kompatibel dengan Blender 5.x (MULTIPLE_SCATTERING Sky + AgX + PBR).
               """
               bpy.ops.wm.read_factory_settings(use_empty=True)
               scene = bpy.context.scene
               random.seed(42)
 
-              # 1. Dunia & Cahaya Fisik (Nishita Sky + Kabut Pagi Desa)
+              # 1. Dunia & Langit Fisik (Blender 5.x Multiple Scattering Sky)
               world = bpy.data.worlds.new("DesaWorld")
               scene.world = world
-              world.use_nodes = True
+              enable_nodes_if_needed(world)
               nt = world.node_tree
               nt.nodes.clear()
 
               out = nt.nodes.new("ShaderNodeOutputWorld")
               bg = nt.nodes.new("ShaderNodeBackground")
               sky = nt.nodes.new("ShaderNodeTexSky")
-              sky.sky_type = 'NISHITA'
-              sky.sun_elevation = math.radians(14.0)  # Cahaya golden hour pagi
-              sky.sun_rotation = math.radians(125.0)
-              sky.air_density = 1.4
-              sky.dust_density = 1.8
+
+              # Blender 5.0+ mengganti 'NISHITA' menjadi 'MULTIPLE_SCATTERING' / 'SINGLE_SCATTERING'
+              sky.sky_type = 'MULTIPLE_SCATTERING'
+              if hasattr(sky, "sun_disc"):
+                  sky.sun_disc = False
+              if hasattr(sky, "sun_elevation"):
+                  sky.sun_elevation = math.radians(18.0)
+              if hasattr(sky, "sun_rotation"):
+                  sky.sun_rotation = math.radians(125.0)
+              if hasattr(sky, "air_density"):
+                  sky.air_density = 1.2
+              if hasattr(sky, "dust_density"):
+                  sky.dust_density = 1.4
+
               bg.inputs["Strength"].default_value = 0.8
               nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
               nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
-              # Kabut atmosferik tipis agar terasa kedalaman desa
-              vol_scatter = nt.nodes.new("ShaderNodeVolumeScatter")
-              vol_scatter.inputs["Color"].default_value = (0.85, 0.90, 0.95, 1.0)
-              vol_scatter.inputs["Density"].default_value = 0.004
-              vol_scatter.inputs["Anisotropy"].default_value = 0.65
-              nt.links.new(vol_scatter.outputs["Volume"], out.inputs["Volume"])
+              # Tambah Sun Lamp fisik agar bayangan tajam & cepat di CPU
+              bpy.ops.object.light_add(type='SUN', location=(0, 0, 20))
+              sun_obj = bpy.context.active_object
+              sun_obj.rotation_euler = (math.radians(72.0), 0.0, math.radians(-35.0))
+              sun_obj.data.energy = 3.5
+              sun_obj.data.angle = math.radians(1.5)
+              sun_obj.data.color = (1.0, 0.88, 0.72)
 
               def make_pbr_mat(name, color, roughness=0.7, bump_scale=10.0, bump_strength=0.15):
                   mat = bpy.data.materials.new(name)
-                  mat.use_nodes = True
+                  enable_nodes_if_needed(mat)
                   n = mat.node_tree.nodes
                   l = mat.node_tree.links
-                  bsdf = n.get("Principled BSDF")
+                  bsdf = n.get("Principled BSDF") or n.new("ShaderNodeBsdfPrincipled")
                   bsdf.inputs["Base Color"].default_value = (*color, 1.0)
                   bsdf.inputs["Roughness"].default_value = roughness
                   if bump_strength > 0:
@@ -182,16 +195,15 @@ jobs:
               terrain = bpy.context.active_object
               terrain.data.materials.append(mat_grass)
               for v in terrain.data.vertices:
-                  # Jalan datar di tengah (y sekitar 0), berbukit di sisi luar
                   dist_road = abs(v.co.y - math.sin(v.co.x * 0.08) * 2.5)
                   if dist_road > 2.2:
                       v.co.z = math.sin(v.co.x * 0.12) * math.cos(v.co.y * 0.12) * 1.4 + (dist_road - 2.2) * 0.08
 
               # Jalan tanah berkelok
-              bpy.ops.mesh.primitive_grid_add(x_subdivisions=50, y_subdivisions=6, size=1, location=(0, 0, 0.03))
+              bpy.ops.mesh.primitive_grid_add(x_subdivisions=50, y_subdivisions=6, size=1, location=(0, 0, 0.04))
               road = bpy.context.active_object
               road.scale = (75, 3.6, 1)
-              bpy.ops.object.transform_apply(scale=True)
+              bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
               for v in road.data.vertices:
                   v.co.y += math.sin(v.co.x * 0.08) * 2.5
               road.data.materials.append(mat_road)
@@ -220,7 +232,7 @@ jobs:
                   trunk = bpy.context.active_object
                   trunk.data.materials.append(mat_wood)
                   for ox, oy, oz, r in [(0, 0, 3.1, 1.3), (0.6, 0.4, 2.7, 0.95), (-0.5, -0.3, 2.8, 1.0)]:
-                      bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r * scale, location=(x + ox*scale, y + oy*scale, oz*scale))
+                      bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r * scale, location=(x + ox * scale, y + oy * scale, oz * scale))
                       canopy = bpy.context.active_object
                       canopy.data.materials.append(mat_leaf)
 
@@ -229,7 +241,7 @@ jobs:
 
               # 5. Placeholder Human & Animal bergerak sepanjang jalan
               def add_moving_placeholder(name, start_x, end_x, y_offset, height, mat):
-                  bpy.ops.mesh.primitive_capsule_add(radius=0.28, depth=height, location=(start_x, y_offset, height * 0.55)) if hasattr(bpy.ops.mesh, "primitive_capsule_add") else bpy.ops.mesh.primitive_cylinder_add(radius=0.25, depth=height, location=(start_x, y_offset, height * 0.5))
+                  bpy.ops.mesh.primitive_cylinder_add(radius=0.25, depth=height, location=(start_x, y_offset, height * 0.5))
                   obj = bpy.context.active_object
                   obj.name = name
                   obj.data.materials.append(mat)
@@ -284,7 +296,7 @@ jobs:
 
       - name: Render Batch ${{ matrix.batch }} (21 frames)
         env:
-          RENDER_SAMPLES: ${{ github.event.inputs.samples || '48' }}
+          RENDER_SAMPLES: ${{ github.event.inputs.samples || '32' }}
           RENDER_SCALE: ${{ github.event.inputs.resolution_scale || '100' }}
           RENDER_FPS: ${{ env.FPS }}
           RENDER_TOTAL_FRAMES: ${{ env.TOTAL_FRAMES }}
@@ -299,6 +311,7 @@ jobs:
 
           if [ -f "$BLEND_FILE" ]; then
             /opt/blender/blender -b "$BLEND_FILE" \
+              --python-exit-code 1 \
               -P render_setup.py \
               -E CYCLES \
               -o "$GITHUB_WORKSPACE/frames/frame_####" \
@@ -306,6 +319,7 @@ jobs:
               -s "$START_FRAME" -e "$END_FRAME" -a
           else
             /opt/blender/blender -b \
+              --python-exit-code 1 \
               -P render_setup.py \
               -E CYCLES \
               -o "$GITHUB_WORKSPACE/frames/frame_####" \
