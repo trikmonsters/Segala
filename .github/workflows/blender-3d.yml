@@ -1,14 +1,14 @@
-name: Render Desa Ultra-Realistic (7s - 10 Batches)
+name: Render Desa Ultra-Realistic Auto-Assets (7s - 10 Batches)
 
 on:
   workflow_dispatch:
     inputs:
       samples:
-        description: "Cycles samples per frame (32-48 cepat untuk CPU GHA, 128-256 untuk GPU/final)"
+        description: "Cycles samples per frame (32 cepat untuk CPU GHA, 96-128 lebih bersih)"
         required: false
         default: "32"
       resolution_scale:
-        description: "Skala resolusi 1080p (50 = 540p tes cepat, 100 = Full HD 1080p)"
+        description: "Skala resolusi 1080p (50 = 540p cepat, 100 = Full HD 1080p)"
         required: false
         default: "100"
 
@@ -17,15 +17,14 @@ env:
   BLENDER_MAJOR: "5.2"
   TOTAL_FRAMES: 210        # 7 detik x 30 FPS = 210 frame
   FPS: 30
-  BATCH_COUNT: 10          # Dibagi ke 10 runner paralel (21 frame per runner)
-  BLEND_FILE: "scene/desa.blend"
+  BATCH_COUNT: 10          # 21 frame per batch
 
 jobs:
   # ============================================================================
-  # JOB 0: UNDUH BLENDER SEKALI SAJA & SIMPAN KE CACHE (ANTI-403)
+  # JOB 0: UNDUH BLENDER + ASET 3D REALISTIS & RAKIT SCENE SEKALI SAJA
   # ============================================================================
-  prepare-blender:
-    name: Prepare & Cache Blender 
+  prepare-scene:
+    name: Download Real Assets & Build Scene
     runs-on: ubuntu-latest
 
     steps:
@@ -35,70 +34,13 @@ jobs:
           path: ~/blender
           key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
 
-      - name: Download Blender once from mirrors if cache missed
-        run: |
-          if [ -x "$HOME/blender/blender" ]; then
-            echo "Blender sudah ada di cache."
-            exit 0
-          fi
-
-          mkdir -p "$HOME/blender"
-          TMP_TAR="/tmp/blender-${BLENDER_VERSION}.tar.xz"
-
-          MIRRORS=(
-            "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-            "https://mirror.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-            "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-          )
-
-          SUCCESS=0
-          for URL in "${MIRRORS[@]}"; do
-            echo "Mencoba unduh dari: $URL"
-            if curl -fSL \
-              -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" \
-              --retry 3 --retry-delay 3 \
-              "$URL" -o "$TMP_TAR"; then
-              echo "Berhasil mengunduh dari $URL, mengekstrak..."
-              tar -xf "$TMP_TAR" --strip-components=1 -C "$HOME/blender"
-              rm -f "$TMP_TAR"
-              SUCCESS=1
-              break
-            else
-              echo "Gagal dari $URL, lanjut ke mirror berikutnya..."
-              rm -f "$TMP_TAR"
-            fi
-          done
-
-          if [ "$SUCCESS" -ne 1 ]; then
-            echo "ERROR: Semua mirror gagal diunduh."
-            exit 1
-          fi
-
-          ls -lh "$HOME/blender/blender"
-
-  # ============================================================================
-  # JOB 1: RENDER 10 BATCH SECARA PARALEL DI BLENDER CYCLES
-  # ============================================================================
-  render-batch:
-    name: Render Batch ${{ matrix.batch }}/9
-    needs: prepare-blender
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Restore Blender ${{ env.BLENDER_VERSION }} from cache
+      - name: Restore 3D Assets cache
         uses: actions/cache@v4
         with:
-          path: ~/blender
-          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+          path: ~/desa_assets
+          key: desa-polyhaven-github-assets-v1
 
-      - name: Install system dependencies & verify Blender
+      - name: Install Blender & system dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -106,274 +48,710 @@ jobs:
             libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
 
           if [ ! -x "$HOME/blender/blender" ]; then
-            echo "Cache miss tak terduga, unduh cadangan dari mirror..."
             mkdir -p "$HOME/blender"
-            curl -fSL -A "Mozilla/5.0" --retry 3 \
-              "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
-              -o /tmp/blender.tar.xz
-            tar -xf /tmp/blender.tar.xz --strip-components=1 -C "$HOME/blender"
-            rm -f /tmp/blender.tar.xz
+            TMP_TAR="/tmp/blender-${BLENDER_VERSION}.tar.xz"
+            MIRRORS=(
+              "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+              "https://mirror.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+              "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+            )
+            for URL in "${MIRRORS[@]}"; do
+              echo "Downloading Blender from: $URL"
+              if curl -fSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" --retry 3 --retry-delay 3 "$URL" -o "$TMP_TAR"; then
+                tar -xf "$TMP_TAR" --strip-components=1 -C "$HOME/blender"
+                rm -f "$TMP_TAR"
+                break
+              fi
+              rm -f "$TMP_TAR"
+            done
           fi
-
           "$HOME/blender/blender" --version
 
-      - name: Generate Python Realistic Cycles Setup Script
+      - name: Download Real 3D Models, 2K PBR Textures & HDRI
         run: |
-          cat << 'EOF' > render_setup.py
-          import bpy
-          import math
+          cat << 'EOF' > download_assets.py
+          import json
           import os
-          import random
+          import urllib.request
 
-          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "32"))
-          RES_PERCENT = int(os.environ.get("RENDER_SCALE", "100"))
-          FPS = int(os.environ.get("RENDER_FPS", "30"))
-          TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "210"))
+          ASSETS_DIR = os.path.expanduser("~/desa_assets")
+          os.makedirs(ASSETS_DIR, exist_ok=True)
+          HEADERS = {"User-Agent": "DesaRendererGHA/1.0 (https://github.com)"}
 
-          def enable_nodes_if_needed(datablock):
-              if bpy.app.version[0] < 5 and hasattr(datablock, "use_nodes"):
-                  datablock.use_nodes = True
+          def fetch_json(url):
+              req = urllib.request.Request(url, headers=HEADERS)
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
 
-          def configure_ultra_realistic_cycles(scene):
-              scene.render.engine = 'CYCLES'
-              scene.cycles.device = 'CPU'
+          def download_file(url, dest):
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                  return
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              req = urllib.request.Request(url, headers=HEADERS)
+              with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+                  while True:
+                      chunk = resp.read(65536)
+                      if not chunk:
+                          break
+                      f.write(chunk)
 
-              scene.cycles.samples = SAMPLES
-              scene.cycles.use_adaptive_sampling = True
-              scene.cycles.adaptive_threshold = 0.025
-              scene.cycles.use_denoising = True
-              if hasattr(scene.cycles, "denoiser"):
-                  scene.cycles.denoiser = 'OPENIMAGEDENOISE'
-              if hasattr(scene.cycles, "denoising_input_passes"):
-                  scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
-              if hasattr(scene.cycles, "denoising_prefilter"):
-                  scene.cycles.denoising_prefilter = 'ACCURATE'
+          # 1. Poly Haven HDRI (2K)
+          def download_hdri(asset_id):
+              dest = os.path.join(ASSETS_DIR, "hdri", f"{asset_id}.hdr")
+              if os.path.exists(dest):
+                  return
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              hdri_node = data.get("hdri", {})
+              for res in ["2k", "1k"]:
+                  if res in hdri_node and "hdr" in hdri_node[res]:
+                      print(f"[HDRI] Downloading {asset_id} ({res})...")
+                      download_file(hdri_node[res]["hdr"]["url"], dest)
+                      return
 
-              scene.cycles.max_bounces = 8
-              scene.cycles.diffuse_bounces = 4
-              scene.cycles.glossy_bounces = 4
-              scene.cycles.transmission_bounces = 6
-              scene.cycles.transparent_max_bounces = 8
-              scene.cycles.volume_bounces = 0
+          # 2. Poly Haven PBR Textures (2K / 1K)
+          def download_texture(asset_id):
+              tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
+              os.makedirs(tex_dir, exist_ok=True)
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              map_candidates = {
+                  "diff": ["Diffuse", "diff", "albedo"],
+                  "nor":  ["nor_gl", "Normal", "nor_dx"],
+                  "rough": ["Rough", "roughness"],
+                  "disp": ["Displacement", "disp", "Bump"],
+              }
+              for target_key, keys in map_candidates.items():
+                  found_key = next((k for k in keys if k in data), None)
+                  if not found_key:
+                      continue
+                  for res in ["2k", "1k"]:
+                      if res in data[found_key]:
+                          for fmt in ["jpg", "png"]:
+                              if fmt in data[found_key][res]:
+                                  dest = os.path.join(tex_dir, f"{target_key}.{fmt}")
+                                  print(f"[TEX] Downloading {asset_id}/{target_key} ({res}.{fmt})...")
+                                  download_file(data[found_key][res][fmt]["url"], dest)
+                                  break
+                          break
 
+          # 3. Poly Haven 3D Models (1K GLTF + include files)
+          def download_polyhaven_model(asset_id):
+              mod_dir = os.path.join(ASSETS_DIR, "models", asset_id)
+              gltf_dest = os.path.join(mod_dir, f"{asset_id}.gltf")
+              if os.path.exists(gltf_dest) and os.path.getsize(gltf_dest) > 0:
+                  return
+              os.makedirs(mod_dir, exist_ok=True)
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              gltf_root = data.get("gltf", {})
+              for res in ["1k", "2k"]:
+                  if res in gltf_root and "gltf" in gltf_root[res]:
+                      entry = gltf_root[res]["gltf"]
+                      print(f"[MODEL] Downloading Poly Haven {asset_id} ({res} glTF)...")
+                      download_file(entry["url"], gltf_dest)
+                      for rel_path, inc_info in entry.get("include", {}).items():
+                          safe_rel = os.path.normpath(rel_path).lstrip("/\\")
+                          if ".." in safe_rel.split(os.sep):
+                              continue
+                          download_file(inc_info["url"], os.path.join(mod_dir, safe_rel))
+                      return
+
+          # 4. Direct GLB Models (Humans & Animals)
+          GLB_MODELS = {
+              "michelle.glb": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb",
+              "soldier.glb":  "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb",
+              "horse.glb":    "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Horse.glb",
+              "stork.glb":    "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Stork.glb",
+              "fox.glb":      "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Fox/glTF-Binary/Fox.glb",
+          }
+
+          try:
+              download_hdri("meadow_2")
+          except Exception as e:
+              print("Warn HDRI:", e)
+
+          for tex_id in ["leafy_grass", "grass_path_2", "dark_paneled_wood", "riet_01"]:
               try:
-                  scene.view_settings.view_transform = 'AgX'
-                  scene.view_settings.look = 'AgX - Medium High Contrast'
-              except Exception:
-                  pass
-              scene.view_settings.exposure = 0.0
+                  download_texture(tex_id)
+              except Exception as e:
+                  print(f"Warn texture {tex_id}:", e)
 
-              scene.render.resolution_x = 1920
-              scene.render.resolution_y = 1080
-              scene.render.resolution_percentage = RES_PERCENT
-              scene.render.fps = FPS
-              scene.frame_start = 1
-              scene.frame_end = TOTAL_FRAMES
-              scene.render.use_motion_blur = True
-              scene.render.motion_blur_shutter = 0.5
-              scene.render.image_settings.file_format = 'PNG'
-              scene.render.image_settings.color_mode = 'RGBA'
+          for mod_id in ["pine_tree_01", "fern_02", "grass_medium_01", "rock_moss_set_02", "wooden_stool_01"]:
+              try:
+                  download_polyhaven_model(mod_id)
+              except Exception as e:
+                  print(f"Warn model {mod_id}:", e)
 
-          def build_fallback_demo_village(scene):
-              bpy.ops.wm.read_factory_settings(use_empty=True)
-              scene = bpy.context.scene
-              random.seed(42)
+          glb_dir = os.path.join(ASSETS_DIR, "glb")
+          os.makedirs(glb_dir, exist_ok=True)
+          for fname, url in GLB_MODELS.items():
+              try:
+                  print(f"[GLB] Downloading {fname}...")
+                  download_file(url, os.path.join(glb_dir, fname))
+              except Exception as e:
+                  print(f"Warn GLB {fname}:", e)
 
-              # 1. Dunia & Langit Fisik (Blender 5.x Multiple Scattering Sky)
-              world = bpy.data.worlds.new("DesaWorld")
-              scene.world = world
-              enable_nodes_if_needed(world)
-              nt = world.node_tree
-              nt.nodes.clear()
-
-              out = nt.nodes.new("ShaderNodeOutputWorld")
-              bg = nt.nodes.new("ShaderNodeBackground")
-              sky = nt.nodes.new("ShaderNodeTexSky")
-              sky.sky_type = 'MULTIPLE_SCATTERING'
-              if hasattr(sky, "sun_disc"):
-                  sky.sun_disc = False
-              if hasattr(sky, "sun_elevation"):
-                  sky.sun_elevation = math.radians(18.0)
-              if hasattr(sky, "sun_rotation"):
-                  sky.sun_rotation = math.radians(125.0)
-              if hasattr(sky, "air_density"):
-                  sky.air_density = 1.2
-              if hasattr(sky, "dust_density"):
-                  sky.dust_density = 1.4
-
-              bg.inputs["Strength"].default_value = 0.8
-              nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
-              nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
-
-              # Lampu Matahari Fisik
-              bpy.ops.object.light_add(type='SUN', location=(0, 0, 20))
-              sun_obj = bpy.context.active_object
-              sun_obj.rotation_euler = (math.radians(72.0), 0.0, math.radians(-35.0))
-              sun_obj.data.energy = 3.5
-              sun_obj.data.angle = math.radians(1.5)
-              sun_obj.data.color = (1.0, 0.88, 0.72)
-
-              def make_pbr_mat(name, color, roughness=0.7, bump_scale=10.0, bump_strength=0.15):
-                  mat = bpy.data.materials.new(name)
-                  enable_nodes_if_needed(mat)
-                  n = mat.node_tree.nodes
-                  l = mat.node_tree.links
-                  bsdf = n.get("Principled BSDF") or n.new("ShaderNodeBsdfPrincipled")
-                  bsdf.inputs["Base Color"].default_value = (*color, 1.0)
-                  bsdf.inputs["Roughness"].default_value = roughness
-                  if bump_strength > 0:
-                      tex = n.new("ShaderNodeTexNoise")
-                      tex.inputs["Scale"].default_value = bump_scale
-                      tex.inputs["Detail"].default_value = 8.0
-                      bump = n.new("ShaderNodeBump")
-                      bump.inputs["Strength"].default_value = bump_strength
-                      l.new(tex.outputs["Fac"], bump.inputs["Height"])
-                      l.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-                  return mat
-
-              mat_grass = make_pbr_mat("Grass", (0.09, 0.22, 0.06), 0.88, 12.0, 0.25)
-              mat_road = make_pbr_mat("DirtRoad", (0.24, 0.17, 0.11), 0.92, 18.0, 0.35)
-              mat_wood = make_pbr_mat("Wood", (0.19, 0.11, 0.06), 0.80, 20.0, 0.20)
-              mat_roof = make_pbr_mat("RoofTile", (0.38, 0.13, 0.07), 0.75, 15.0, 0.22)
-              mat_leaf = make_pbr_mat("Leaves", (0.07, 0.25, 0.05), 0.65, 25.0, 0.15)
-              mat_human = make_pbr_mat("HumanCloth", (0.18, 0.28, 0.45), 0.85, 5.0, 0.05)
-              mat_animal = make_pbr_mat("AnimalCoat", (0.45, 0.35, 0.25), 0.80, 15.0, 0.15)
-
-              # 2. Kontur Tanah & Jalan Desa
-              bpy.ops.mesh.primitive_grid_add(x_subdivisions=64, y_subdivisions=64, size=80, location=(0, 0, 0))
-              terrain = bpy.context.active_object
-              terrain.data.materials.append(mat_grass)
-              for v in terrain.data.vertices:
-                  dist_road = abs(v.co.y - math.sin(v.co.x * 0.08) * 2.5)
-                  if dist_road > 2.2:
-                      v.co.z = math.sin(v.co.x * 0.12) * math.cos(v.co.y * 0.12) * 1.4 + (dist_road - 2.2) * 0.08
-
-              bpy.ops.mesh.primitive_grid_add(x_subdivisions=50, y_subdivisions=6, size=1, location=(0, 0, 0.04))
-              road = bpy.context.active_object
-              road.scale = (75, 3.6, 1)
-              bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-              for v in road.data.vertices:
-                  v.co.y += math.sin(v.co.x * 0.08) * 2.5
-              road.data.materials.append(mat_road)
-
-              # 3. Rumah-rumah Desa
-              def add_house(x, y, yaw):
-                  bpy.ops.mesh.primitive_cube_add(size=1, location=(x, y, 1.3))
-                  body = bpy.context.active_object
-                  body.scale = (4.5, 3.5, 2.6)
-                  body.rotation_euler.z = yaw
-                  body.data.materials.append(mat_wood)
-
-                  bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=3.5, depth=1.8, location=(x, y, 3.5))
-                  roof = bpy.context.active_object
-                  roof.scale = (1.1, 0.9, 1.0)
-                  roof.rotation_euler.z = yaw + math.radians(45)
-                  roof.data.materials.append(mat_roof)
-
-              add_house(-6, 7.5, math.radians(-12))
-              add_house(9, -8.0, math.radians(165))
-              add_house(17, 9.0, math.radians(-20))
-
-              # 4. Pohon
-              def add_tree(x, y, scale=1.0):
-                  bpy.ops.mesh.primitive_cylinder_add(radius=0.22 * scale, depth=2.8 * scale, location=(x, y, 1.4 * scale))
-                  trunk = bpy.context.active_object
-                  trunk.data.materials.append(mat_wood)
-                  for ox, oy, oz, r in [(0, 0, 3.1, 1.3), (0.6, 0.4, 2.7, 0.95), (-0.5, -0.3, 2.8, 1.0)]:
-                      bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r * scale, location=(x + ox * scale, y + oy * scale, oz * scale))
-                      canopy = bpy.context.active_object
-                      canopy.data.materials.append(mat_leaf)
-
-              for tx, ty, sc in [(-14, 5, 1.2), (-10, -7, 1.0), (2, 8, 1.3), (14, -5, 1.1), (22, 4, 1.4), (-3, -9, 1.15)]:
-                  add_tree(tx, ty, sc)
-
-              # 5. Placeholder Human & Animal bergerak sepanjang jalan
-              def add_moving_placeholder(name, start_x, end_x, y_offset, height, mat):
-                  bpy.ops.mesh.primitive_cylinder_add(radius=0.25, depth=height, location=(start_x, y_offset, height * 0.5))
-                  obj = bpy.context.active_object
-                  obj.name = name
-                  obj.data.materials.append(mat)
-                  for f, x_pos in [(1, start_x), (TOTAL_FRAMES, end_x)]:
-                      obj.location.x = x_pos
-                      obj.location.y = math.sin(x_pos * 0.08) * 2.5 + y_offset
-                      obj.keyframe_insert(data_path="location", frame=f)
-                  return obj
-
-              add_moving_placeholder("Human_1", -5.0, 2.5, -0.5, 1.7, mat_human)
-              add_moving_placeholder("Human_2", -4.2, 3.1, 0.3, 1.62, mat_human)
-              add_moving_placeholder("Animal_1", 1.5, 6.0, 0.9, 0.9, mat_animal)
-
-              # 6. Kamera Sinematik
-              bpy.ops.object.camera_add(location=(-11.0, -3.5, 2.2))
-              cam = bpy.context.active_object
-              scene.camera = cam
-              cam.data.lens = 38.0
-              cam.data.dof.use_dof = True
-              cam.data.dof.focus_distance = 12.0
-              cam.data.dof.aperture_fstop = 4.0
-
-              target = bpy.data.objects.new("CamTarget", None)
-              scene.collection.objects.link(target)
-              track = cam.constraints.new(type='TRACK_TO')
-              track.target = target
-              track.track_axis = 'TRACK_NEGATIVE_Z'
-              track.up_axis = 'UP_Y'
-
-              cam.location = (-11.0, -3.2, 2.1)
-              cam.keyframe_insert(data_path="location", frame=1)
-              cam.location = (-4.0, -1.8, 1.9)
-              cam.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
-
-              target.location = (-1.0, 0.5, 1.2)
-              target.keyframe_insert(data_path="location", frame=1)
-              target.location = (5.0, 0.8, 1.2)
-              target.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
-
-              return scene
-
-          if not bpy.data.filepath:
-              print("[INFO] scene/desa.blend tidak ditemukan -> Memakai Mode Demo Prosedural.")
-              active_scene = build_fallback_demo_village(bpy.context.scene)
-          else:
-              print(f"[INFO] Membuka scene produksi: {bpy.data.filepath}")
-              active_scene = bpy.context.scene
-
-          configure_ultra_realistic_cycles(active_scene)
-          print(f"[INFO] Cycles CPU + OIDN + AgX siap ({SAMPLES} samples, {RES_PERCENT}% HD).")
+          print("All asset downloads finished.")
           EOF
+          python3 download_assets.py
 
-      - name: Render Batch ${{ matrix.batch }} (21 frames)
+      - name: Assemble Realistic Village Blend Scene
         env:
           RENDER_SAMPLES: ${{ github.event.inputs.samples || '32' }}
           RENDER_SCALE: ${{ github.event.inputs.resolution_scale || '100' }}
           RENDER_FPS: ${{ env.FPS }}
           RENDER_TOTAL_FRAMES: ${{ env.TOTAL_FRAMES }}
         run: |
+          cat << 'EOF' > assemble_scene.py
+          import bpy
+          import math
+          import os
+          import random
+          from mathutils import Vector
+
+          ASSETS_DIR = os.path.expanduser("~/desa_assets")
+          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "32"))
+          RES_PERCENT = int(os.environ.get("RENDER_SCALE", "100"))
+          FPS = int(os.environ.get("RENDER_FPS", "30"))
+          TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "210"))
+
+          def enable_nodes(db):
+              if bpy.app.version[0] < 5 and hasattr(db, "use_nodes"):
+                  db.use_nodes = True
+
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          scene = bpy.context.scene
+          random.seed(101)
+
+          # --------------------------------------------------------------------
+          # 1. FUNGSI KONTUR TANAH & JALAN DESA
+          # --------------------------------------------------------------------
+          def road_center_y(x):
+              return math.sin(x * 0.08) * 2.5
+
+          def terrain_z(x, y):
+              dist = abs(y - road_center_y(x))
+              if dist <= 2.3:
+                  return math.sin(x * 0.05) * 0.15
+              hill = (math.sin(x * 0.11) * math.cos(y * 0.11) * 1.4) + (math.sin(x * 0.25 + y * 0.2) * 0.25)
+              blend = min(1.0, (dist - 2.3) / 4.5)
+              return (math.sin(x * 0.05) * 0.15) * (1.0 - blend) + (hill + (dist - 2.3) * 0.07) * blend
+
+          # --------------------------------------------------------------------
+          # 2. WORLD HDRI NYATA (MEADOW_2) + MATAHARI PAGI
+          # --------------------------------------------------------------------
+          world = bpy.data.worlds.new("VillageWorld")
+          scene.world = world
+          enable_nodes(world)
+          wn = world.node_tree.nodes
+          wl = world.node_tree.links
+          wn.clear()
+
+          w_out = wn.new("ShaderNodeOutputWorld")
+          w_bg = wn.new("ShaderNodeBackground")
+          hdr_path = os.path.join(ASSETS_DIR, "hdri", "meadow_2.hdr")
+          if os.path.exists(hdr_path):
+              env_tex = wn.new("ShaderNodeTexEnvironment")
+              env_tex.image = bpy.data.images.load(hdr_path)
+              w_bg.inputs["Strength"].default_value = 1.15
+              wl.new(env_tex.outputs["Color"], w_bg.inputs["Color"])
+          else:
+              sky = wn.new("ShaderNodeTexSky")
+              sky.sky_type = 'MULTIPLE_SCATTERING'
+              w_bg.inputs["Strength"].default_value = 0.8
+              wl.new(sky.outputs["Color"], w_bg.inputs["Color"])
+          wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
+
+          bpy.ops.object.light_add(type='SUN', location=(0, 0, 25))
+          sun = bpy.context.active_object
+          sun.rotation_euler = (math.radians(62.0), math.radians(10.0), math.radians(-38.0))
+          sun.data.energy = 2.8
+          sun.data.angle = math.radians(1.8)
+          sun.data.color = (1.0, 0.91, 0.78)
+
+          # --------------------------------------------------------------------
+          # 3. MATERIAL PBR 2K REALISTIS DARI POLY HAVEN
+          # --------------------------------------------------------------------
+          def find_tex_file(tex_dir, prefix):
+              for ext in ["jpg", "png"]:
+                  p = os.path.join(tex_dir, f"{prefix}.{ext}")
+                  if os.path.exists(p):
+                      return p
+              return None
+
+          def make_polyhaven_material(name, asset_id, uv_scale=(10.0, 10.0, 10.0), use_box=False, bump_dist=0.04, fallback_color=(0.3, 0.3, 0.3)):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              n = mat.node_tree.nodes
+              l = mat.node_tree.links
+              bsdf = n.get("Principled BSDF") or n.new("ShaderNodeBsdfPrincipled")
+
+              tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
+              diff_p = find_tex_file(tex_dir, "diff")
+              nor_p  = find_tex_file(tex_dir, "nor")
+              rgh_p  = find_tex_file(tex_dir, "rough")
+              dsp_p  = find_tex_file(tex_dir, "disp")
+
+              coord = n.new("ShaderNodeTexCoord")
+              mapping = n.new("ShaderNodeMapping")
+              mapping.inputs["Scale"].default_value = uv_scale
+              l.new(coord.outputs["Object" if use_box else "UV"], mapping.inputs["Vector"])
+
+              def load_img_node(path, non_color=False):
+                  img = bpy.data.images.load(path)
+                  if non_color:
+                      img.colorspace_settings.name = 'Non-Color'
+                  node = n.new("ShaderNodeTexImage")
+                  node.image = img
+                  if use_box:
+                      node.projection = 'BOX'
+                      node.projection_blend = 0.25
+                  l.new(mapping.outputs["Vector"], node.inputs["Vector"])
+                  return node
+
+              if diff_p:
+                  d_node = load_img_node(diff_p, False)
+                  l.new(d_node.outputs["Color"], bsdf.inputs["Base Color"])
+              else:
+                  bsdf.inputs["Base Color"].default_value = (*fallback_color, 1.0)
+
+              if rgh_p:
+                  r_node = load_img_node(rgh_p, True)
+                  l.new(r_node.outputs["Color"], bsdf.inputs["Roughness"])
+              else:
+                  bsdf.inputs["Roughness"].default_value = 0.85
+
+              normal_out = None
+              if nor_p:
+                  n_node = load_img_node(nor_p, True)
+                  nmap = n.new("ShaderNodeNormalMap")
+                  nmap.inputs["Strength"].default_value = 1.0
+                  l.new(n_node.outputs["Color"], nmap.inputs["Color"])
+                  normal_out = nmap.outputs["Normal"]
+
+              if dsp_p:
+                  b_node = load_img_node(dsp_p, True)
+                  bump = n.new("ShaderNodeBump")
+                  bump.inputs["Strength"].default_value = 0.45
+                  bump.inputs["Distance"].default_value = bump_dist
+                  l.new(b_node.outputs["Color"], bump.inputs["Height"])
+                  if normal_out is not None:
+                      l.new(normal_out, bump.inputs["Normal"])
+                  normal_out = bump.outputs["Normal"]
+
+              if normal_out is not None:
+                  l.new(normal_out, bsdf.inputs["Normal"])
+
+              return mat
+
+          mat_grass = make_polyhaven_material("PBR_Grass", "leafy_grass", (22.0, 22.0, 1.0), use_box=False, bump_dist=0.05, fallback_color=(0.12, 0.24, 0.07))
+          mat_road  = make_polyhaven_material("PBR_Road",  "grass_path_2", (18.0, 2.2, 1.0), use_box=False, bump_dist=0.06, fallback_color=(0.25, 0.19, 0.13))
+          mat_wood  = make_polyhaven_material("PBR_Wood",  "dark_paneled_wood", (0.8, 0.8, 0.8), use_box=True, bump_dist=0.03, fallback_color=(0.18, 0.10, 0.06))
+          mat_roof  = make_polyhaven_material("PBR_Roof",  "riet_01", (0.9, 0.9, 0.9), use_box=True, bump_dist=0.06, fallback_color=(0.28, 0.22, 0.15))
+
+          # Material kaca hangat & daun/timber
+          mat_window = bpy.data.materials.new("WarmWindow")
+          enable_nodes(mat_window)
+          w_bsdf = mat_window.node_tree.nodes.get("Principled BSDF")
+          w_bsdf.inputs["Base Color"].default_value = (0.05, 0.05, 0.06, 1.0)
+          w_bsdf.inputs["Roughness"].default_value = 0.08
+          if "Emission Color" in w_bsdf.inputs:
+              w_bsdf.inputs["Emission Color"].default_value = (1.0, 0.68, 0.30, 1.0)
+              w_bsdf.inputs["Emission Strength"].default_value = 1.8
+
+          # --------------------------------------------------------------------
+          # 4. TANAH & JALAN BERBATU/TANAH REALISTIS (SMOOTH HIGH-SUBDIV)
+          # --------------------------------------------------------------------
+          bpy.ops.mesh.primitive_grid_add(x_subdivisions=120, y_subdivisions=120, size=90, location=(0, 0, 0), calc_uvs=True)
+          terrain = bpy.context.active_object
+          terrain.name = "VillageTerrain"
+          for v in terrain.data.vertices:
+              v.co.z = terrain_z(v.co.x, v.co.y)
+          terrain.data.materials.append(mat_grass)
+          bpy.ops.object.shade_smooth()
+
+          bpy.ops.mesh.primitive_grid_add(x_subdivisions=100, y_subdivisions=12, size=1, location=(0, 0, 0), calc_uvs=True)
+          road = bpy.context.active_object
+          road.name = "VillageRoad"
+          road.scale = (86, 4.2, 1)
+          bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+          for v in road.data.vertices:
+              v.co.y += road_center_y(v.co.x)
+              v.co.z = terrain_z(v.co.x, v.co.y) + 0.03
+          road.data.materials.append(mat_road)
+          bpy.ops.object.shade_smooth()
+
+          # --------------------------------------------------------------------
+          # 5. RUMAH KAYU & ATAP JERAMI DESA REALISTIS (DENGAN DETAIL BALOK & TERAS)
+          # --------------------------------------------------------------------
+          def add_village_house(x, y, yaw_deg, scale=1.0):
+              base_z = terrain_z(x, y)
+              root = bpy.data.objects.new(f"House_{x:.1f}", None)
+              scene.collection.objects.link(root)
+              root.location = (x, y, base_z - 0.15)
+              root.rotation_euler.z = math.radians(yaw_deg)
+              root.scale = (scale, scale, scale)
+
+              def add_part(prim_fn, name, loc, scl, mat, **kwargs):
+                  prim_fn(**kwargs, location=loc)
+                  obj = bpy.context.active_object
+                  obj.name = name
+                  obj.scale = scl
+                  obj.data.materials.append(mat)
+                  obj.parent = root
+                  return obj
+
+              # Pondasi batu/kayu, dinding utama, atap limas overhanging, tiang teras, pintu, jendela
+              add_part(bpy.ops.mesh.primitive_cube_add, "Walls", (0, 0, 1.45), (2.6, 2.0, 1.45), mat_wood, size=2)
+              # Tiang balok sudut kayu
+              for sx in [-2.55, 2.55]:
+                  for sy in [-1.95, 1.95]:
+                      add_part(bpy.ops.mesh.primitive_cube_add, "Beam", (sx, sy, 1.45), (0.14, 0.14, 1.5), mat_wood, size=2)
+              # Atap jerami bertingkat dengan sudut curam
+              roof = add_part(bpy.ops.mesh.primitive_cone_add, "ThatchRoof", (0, 0, 3.85), (3.9, 3.1, 1.35), mat_roof, vertices=4, radius1=1.0, depth=2.0)
+              roof.rotation_euler.z = math.radians(45)
+              # Teras depan & tiang kayu
+              add_part(bpy.ops.mesh.primitive_cube_add, "PorchDeck", (0, -2.55, 0.15), (2.7, 0.7, 0.16), mat_wood, size=2)
+              for px in [-2.3, -0.8, 0.8, 2.3]:
+                  add_part(bpy.ops.mesh.primitive_cylinder_add, "PorchPost", (px, -3.0, 1.35), (0.09, 0.09, 1.35), mat_wood, radius=1, depth=2)
+              # Pintu & Jendela hangat
+              add_part(bpy.ops.mesh.primitive_cube_add, "Door", (-0.6, -2.01, 1.05), (0.48, 0.06, 0.95), mat_wood, size=2)
+              add_part(bpy.ops.mesh.primitive_cube_add, "Win1", (1.1, -2.01, 1.45), (0.45, 0.05, 0.42), mat_window, size=2)
+              add_part(bpy.ops.mesh.primitive_cube_add, "Win2", (-2.61, 0.0, 1.45), (0.05, 0.55, 0.42), mat_window, size=2)
+              return root
+
+          add_village_house(-5.5,  8.0, -14, 1.05)
+          add_village_house( 8.5, -7.8, 162, 1.12)
+          add_village_house(19.0,  9.2, -22, 1.00)
+
+          # --------------------------------------------------------------------
+          # 6. HELPER IMPOR MODEL GLTF/GLB + AUTO-SKALA METER + GROUNDING + ANIMASI
+          # --------------------------------------------------------------------
+          def import_model_group(filepath):
+              before_objs = set(bpy.data.objects)
+              before_acts = set(bpy.data.actions)
+              bpy.ops.import_scene.gltf(filepath=filepath)
+              new_objs = [o for o in bpy.data.objects if o not in before_objs]
+              new_acts = [a for a in bpy.data.actions if a not in before_acts]
+              return new_objs, new_acts
+
+          def get_world_bbox(objs):
+              min_v = Vector((1e9, 1e9, 1e9))
+              max_v = Vector((-1e9, -1e9, -1e9))
+              found = False
+              for o in objs:
+                  if o.type == 'MESH' and o.data and len(o.data.vertices) > 0:
+                      found = True
+                      for corner in o.bound_box:
+                          wc = o.matrix_world @ Vector(corner)
+                          min_v.x = min(min_v.x, wc.x); min_v.y = min(min_v.y, wc.y); min_v.z = min(min_v.z, wc.z)
+                          max_v.x = max(max_v.x, wc.x); max_v.y = max(max_v.y, wc.y); max_v.z = max(max_v.z, wc.z)
+              return (min_v, max_v) if found else (Vector((0, 0, 0)), Vector((1, 1, 1)))
+
+          def wrap_and_normalize(new_objs, target_height, name):
+              root = bpy.data.objects.new(name, None)
+              scene.collection.objects.link(root)
+              for o in new_objs:
+                  if o.parent is None:
+                      o.parent = root
+              bpy.context.view_layer.update()
+              min_v, max_v = get_world_bbox(new_objs)
+              h = max(0.001, max_v.z - min_v.z)
+              s = target_height / h
+              root.scale = (s, s, s)
+              bpy.context.view_layer.update()
+              min_v, _ = get_world_bbox(new_objs)
+              root.location.z -= min_v.z
+              return root
+
+          def loop_imported_animations(new_objs, new_acts, preferred_keywords):
+              chosen = None
+              for kw in preferred_keywords:
+                  for a in new_acts:
+                      if kw in a.name.lower():
+                          chosen = a
+                          break
+                  if chosen:
+                      break
+              if not chosen and new_acts:
+                  for a in new_acts:
+                      if "tpose" not in a.name.lower():
+                          chosen = a
+                          break
+              if not chosen and new_acts:
+                  chosen = new_acts[0]
+
+              for o in new_objs:
+                  ad = o.animation_data
+                  if ad:
+                      # Bersihkan NLA agar tidak menimpa action utama, lalu loop F-curves
+                      if ad.nla_tracks and chosen:
+                          for tr in list(ad.nla_tracks):
+                              ad.nla_tracks.remove(tr)
+                      if chosen and o.type == 'ARMATURE':
+                          try:
+                              ad.action = chosen
+                          except Exception:
+                              pass
+                      if ad.action:
+                          try:
+                              fcurves = ad.action.fcurves
+                          except Exception:
+                              fcurves = []
+                          for fc in fcurves:
+                              if not any(m.type == 'CYCLES' for m in fc.modifiers):
+                                  fc.modifiers.new(type='CYCLES')
+
+                  # Morph target / Shape key animations (misal Horse.glb / Stork.glb)
+                  if o.type == 'MESH' and o.data and o.data.shape_keys and o.data.shape_keys.animation_data:
+                      sad = o.data.shape_keys.animation_data
+                      if sad.nla_tracks and chosen:
+                          for tr in list(sad.nla_tracks):
+                              sad.nla_tracks.remove(tr)
+                      if sad.action:
+                          try:
+                              fcurves = sad.action.fcurves
+                          except Exception:
+                              fcurves = []
+                          for fc in fcurves:
+                              if not any(m.type == 'CYCLES' for m in fc.modifiers):
+                                  fc.modifiers.new(type='CYCLES')
+
+          # Instancing cepat & hemat RAM untuk tanaman/batu Poly Haven
+          def create_template_meshes(gltf_path, target_height):
+              if not os.path.exists(gltf_path):
+                  return None
+              objs, _ = import_model_group(gltf_path)
+              meshes = [o for o in objs if o.type == 'MESH']
+              if not meshes:
+                  return None
+              root = wrap_and_normalize(objs, target_height, f"Tpl_{os.path.basename(gltf_path)}")
+              # Sembunyikan template asli jauh di bawah tanah
+              root.location = (0, 0, -500)
+              root.hide_render = True
+              return (root, objs)
+
+          def place_instance(tpl, x, y, yaw_deg=0.0, scale_mult=1.0, z_offset=0.0):
+              if tpl is None:
+                  return
+              _, objs = tpl
+              inst_root = bpy.data.objects.new("Inst", None)
+              scene.collection.objects.link(inst_root)
+              z = terrain_z(x, y) + z_offset
+              inst_root.location = (x, y, z)
+              inst_root.rotation_euler.z = math.radians(yaw_deg)
+              base_s = objs[0].parent.scale.x if objs[0].parent else 1.0
+              inst_root.scale = (base_s * scale_mult, base_s * scale_mult, base_s * scale_mult)
+              for o in objs:
+                  if o.type == 'MESH':
+                      dup = o.copy()
+                      dup.parent = inst_root
+                      scene.collection.objects.link(dup)
+
+          # --------------------------------------------------------------------
+          # 7. SEBAR POHON PINUS, PAKIS, RUMPUT, BATU, & BANGKU POLY HAVEN
+          # --------------------------------------------------------------------
+          tpl_pine  = create_template_meshes(os.path.join(ASSETS_DIR, "models", "pine_tree_01", "pine_tree_01.gltf"), 9.5)
+          tpl_fern  = create_template_meshes(os.path.join(ASSETS_DIR, "models", "fern_02", "fern_02.gltf"), 0.75)
+          tpl_grass = create_template_meshes(os.path.join(ASSETS_DIR, "models", "grass_medium_01", "grass_medium_01.gltf"), 0.42)
+          tpl_rock  = create_template_meshes(os.path.join(ASSETS_DIR, "models", "rock_moss_set_02", "rock_moss_set_02.gltf"), 1.1)
+          tpl_stool = create_template_meshes(os.path.join(ASSETS_DIR, "models", "wooden_stool_01", "wooden_stool_01.gltf"), 0.55)
+
+          tree_coords = [
+              (-15, 7), (-11, -8), (-2, 11), (4, -10), (13, 8), (15, -7),
+              (24, 5), (26, -6), (-18, -3), (1, 15), (10, 14), (-8, -14),
+              (20, -12), (29, 10), (-14, 13)
+          ]
+          for tx, ty in tree_coords:
+              place_instance(tpl_pine, tx, ty, random.uniform(0, 360), random.uniform(0.85, 1.35), -0.1)
+
+          for _ in range(24):
+              rx = random.uniform(-16, 26)
+              side = random.choice([-1, 1])
+              ry = road_center_y(rx) + side * random.uniform(2.5, 11.0)
+              place_instance(tpl_rock, rx, ry, random.uniform(0, 360), random.uniform(0.5, 1.4), -0.12)
+
+          for _ in range(40):
+              fx = random.uniform(-14, 24)
+              side = random.choice([-1, 1])
+              fy = road_center_y(fx) + side * random.uniform(2.4, 9.5)
+              place_instance(tpl_fern, fx, fy, random.uniform(0, 360), random.uniform(0.7, 1.3), -0.04)
+
+          for _ in range(90):
+              gx = random.uniform(-14, 26)
+              side = random.choice([-1, 1])
+              gy = road_center_y(gx) + side * random.uniform(1.9, 6.5)
+              place_instance(tpl_grass, gx, gy, random.uniform(0, 360), random.uniform(0.8, 1.4), -0.03)
+
+          # Bangku kayu di dekat teras rumah
+          place_instance(tpl_stool, -5.0, 4.4, 15, 1.0, 0.0)
+          place_instance(tpl_stool, 8.2, -4.3, 195, 1.0, 0.0)
+
+          # --------------------------------------------------------------------
+          # 8. IMPOR & ANIMASIKAN MANUSIA + HEWAN NYATA (.GLB)
+          # --------------------------------------------------------------------
+          def spawn_moving_character(glb_name, target_height, start_x, end_x, y_offset, yaw_deg, preferred_anims):
+              path = os.path.join(ASSETS_DIR, "glb", glb_name)
+              if not os.path.exists(path):
+                  return None
+              objs, acts = import_model_group(path)
+              root = wrap_and_normalize(objs, target_height, f"Char_{glb_name}")
+              loop_imported_animations(objs, acts, preferred_anims)
+
+              root.rotation_euler.z = math.radians(yaw_deg)
+              for f in range(1, TOTAL_FRAMES + 1, 10):
+                  t = (f - 1) / float(TOTAL_FRAMES - 1)
+                  cx = start_x + (end_x - start_x) * t
+                  cy = road_center_y(cx) + y_offset
+                  cz = terrain_z(cx, cy) + 0.03
+                  root.location = (cx, cy, cz)
+                  root.keyframe_insert(data_path="location", frame=f)
+              return root
+
+          # 2 Manusia berjalan di jalan desa (hadap +X atau arah jalan)
+          spawn_moving_character("michelle.glb", 1.65, -4.5, 1.5, -0.55, 90, ["walk", "run", "mixamo"])
+          spawn_moving_character("soldier.glb",  1.76, -3.4, 2.7,  0.45, 90, ["walk", "run"])
+
+          # Kuda & Rubah di sekitar jalan / padang rumput
+          spawn_moving_character("horse.glb", 1.68,  2.5, 9.5,  1.2, 90, ["horse", "gallop", "walk"])
+          spawn_moving_character("fox.glb",   0.52, -1.5, 3.8, -3.2, 75, ["walk", "run", "survey"])
+
+          # Burung Bangau terbang melintasi langit desa
+          stork_path = os.path.join(ASSETS_DIR, "glb", "stork.glb")
+          if os.path.exists(stork_path):
+              s_objs, s_acts = import_model_group(stork_path)
+              stork = wrap_and_normalize(s_objs, 0.9, "FlyingStork")
+              loop_imported_animations(s_objs, s_acts, ["stork", "fly"])
+              stork.rotation_euler.z = math.radians(120)
+              stork.location = (12.0, -6.0, 9.5)
+              stork.keyframe_insert(data_path="location", frame=1)
+              stork.location = (-8.0, 8.0, 11.0)
+              stork.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
+
+          # --------------------------------------------------------------------
+          # 9. KAMERA SINEMATIK + CYCLES + OIDN + AGX
+          # --------------------------------------------------------------------
+          bpy.ops.object.camera_add(location=(-10.5, -2.5, 1.9))
+          cam = bpy.context.active_object
+          scene.camera = cam
+          cam.data.lens = 35.0
+          cam.data.dof.use_dof = True
+          cam.data.dof.focus_distance = 9.0
+          cam.data.dof.aperture_fstop = 4.5
+
+          target = bpy.data.objects.new("CamTarget", None)
+          scene.collection.objects.link(target)
+          track = cam.constraints.new(type='TRACK_TO')
+          track.target = target
+          track.track_axis = 'TRACK_NEGATIVE_Z'
+          track.up_axis = 'UP_Y'
+
+          cam.location = (-10.5, road_center_y(-10.5) - 1.5, terrain_z(-10.5, 0) + 1.8)
+          cam.keyframe_insert(data_path="location", frame=1)
+          cam.location = (-3.8, road_center_y(-3.8) - 1.2, terrain_z(-3.8, 0) + 1.75)
+          cam.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
+
+          target.location = (-1.5, road_center_y(-1.5), 1.35)
+          target.keyframe_insert(data_path="location", frame=1)
+          target.location = (5.5, road_center_y(5.5), 1.35)
+          target.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
+
+          # Setting Cycles Ultra-Realistic
+          scene.render.engine = 'CYCLES'
+          scene.cycles.device = 'CPU'
+          scene.cycles.samples = SAMPLES
+          scene.cycles.use_adaptive_sampling = True
+          scene.cycles.adaptive_threshold = 0.025
+          scene.cycles.use_denoising = True
+          if hasattr(scene.cycles, "denoiser"):
+              scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+          if hasattr(scene.cycles, "denoising_input_passes"):
+              scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+          if hasattr(scene.cycles, "denoising_prefilter"):
+              scene.cycles.denoising_prefilter = 'ACCURATE'
+
+          scene.cycles.max_bounces = 8
+          scene.cycles.diffuse_bounces = 4
+          scene.cycles.glossy_bounces = 4
+          scene.cycles.transmission_bounces = 6
+          scene.cycles.transparent_max_bounces = 8
+
+          try:
+              scene.view_settings.view_transform = 'AgX'
+              scene.view_settings.look = 'AgX - Medium High Contrast'
+          except Exception:
+              pass
+
+          scene.render.resolution_x = 1920
+          scene.render.resolution_y = 1080
+          scene.render.resolution_percentage = RES_PERCENT
+          scene.render.fps = FPS
+          scene.frame_start = 1
+          scene.frame_end = TOTAL_FRAMES
+          scene.render.use_motion_blur = True
+          scene.render.motion_blur_shutter = 0.45
+          scene.render.image_settings.file_format = 'PNG'
+          scene.render.image_settings.color_mode = 'RGBA'
+
+          bpy.ops.file.pack_all()
+          os.makedirs("build", exist_ok=True)
+          bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath("build/desa_assembled.blend"))
+          print("[SUCCESS] build/desa_assembled.blend siap dirender!")
+          EOF
+
+          "$HOME/blender/blender" -b --python-exit-code 1 -P assemble_scene.py
+          ls -lh build/desa_assembled.blend
+
+      - name: Upload assembled .blend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desa-assembled-blend
+          path: build/desa_assembled.blend
+          retention-days: 1
+
+  # ============================================================================
+  # JOB 1: RENDER 10 BATCH SECARA PARALEL
+  # ============================================================================
+  render-batch:
+    name: Render Batch ${{ matrix.batch }}/9
+    needs: prepare-scene
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+    steps:
+      - name: Restore Blender cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+
+      - name: Download assembled scene
+        uses: actions/download-artifact@v4
+        with:
+          name: desa-assembled-blend
+          path: build
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libxi6 libxkbcommon0 libxrender1 \
+            libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
+
+      - name: Render Batch ${{ matrix.batch }} (21 frames)
+        run: |
           BATCH=${{ matrix.batch }}
           FRAMES_PER_BATCH=$(( TOTAL_FRAMES / BATCH_COUNT ))
           START_FRAME=$(( BATCH * FRAMES_PER_BATCH + 1 ))
           END_FRAME=$(( (BATCH + 1) * FRAMES_PER_BATCH ))
 
-          echo "Rendering batch $BATCH: frames $START_FRAME to $END_FRAME"
           mkdir -p "$GITHUB_WORKSPACE/frames"
-
-          if [ -f "$BLEND_FILE" ]; then
-            "$HOME/blender/blender" -b "$BLEND_FILE" \
-              --python-exit-code 1 \
-              -P render_setup.py \
-              -E CYCLES \
-              -o "$GITHUB_WORKSPACE/frames/frame_####" \
-              -F PNG \
-              -s "$START_FRAME" -e "$END_FRAME" -a
-          else
-            "$HOME/blender/blender" -b \
-              --python-exit-code 1 \
-              -P render_setup.py \
-              -E CYCLES \
-              -o "$GITHUB_WORKSPACE/frames/frame_####" \
-              -F PNG \
-              -s "$START_FRAME" -e "$END_FRAME" -a
-          fi
+          "$HOME/blender/blender" -b "build/desa_assembled.blend" \
+            -E CYCLES \
+            -o "$GITHUB_WORKSPACE/frames/frame_####" \
+            -F PNG \
+            -s "$START_FRAME" -e "$END_FRAME" -a
 
       - name: Upload rendered frames batch ${{ matrix.batch }}
         uses: actions/upload-artifact@v4
@@ -398,12 +776,10 @@ jobs:
           merge-multiple: true
           path: all_frames
 
-      - name: Ensure FFmpeg is installed & encode 7s MP4
+      - name: Encode 7s MP4 with FFmpeg
         run: |
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           mkdir -p output
-
-          echo "Total frames collected:"
           ls -1 all_frames/*.png | wc -l
 
           ffmpeg -y \
