@@ -22,10 +22,66 @@ env:
 
 jobs:
   # ============================================================================
+  # JOB 0: UNDUH BLENDER SEKALI SAJA & SIMPAN KE CACHE (ANTI-403)
+  # ============================================================================
+  prepare-blender:
+    name: Prepare & Cache Blender ${{ env.BLENDER_VERSION }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Restore Blender cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+
+      - name: Download Blender once from mirrors if cache missed
+        run: |
+          if [ -x "$HOME/blender/blender" ]; then
+            echo "Blender sudah ada di cache."
+            exit 0
+          fi
+
+          mkdir -p "$HOME/blender"
+          TMP_TAR="/tmp/blender-${BLENDER_VERSION}.tar.xz"
+
+          MIRRORS=(
+            "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+            "https://mirror.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+            "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          )
+
+          SUCCESS=0
+          for URL in "${MIRRORS[@]}"; do
+            echo "Mencoba unduh dari: $URL"
+            if curl -fSL \
+              -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" \
+              --retry 3 --retry-delay 3 \
+              "$URL" -o "$TMP_TAR"; then
+              echo "Berhasil mengunduh dari $URL, mengekstrak..."
+              tar -xf "$TMP_TAR" --strip-components=1 -C "$HOME/blender"
+              rm -f "$TMP_TAR"
+              SUCCESS=1
+              break
+            else
+              echo "Gagal dari $URL, lanjut ke mirror berikutnya..."
+              rm -f "$TMP_TAR"
+            fi
+          done
+
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "ERROR: Semua mirror gagal diunduh."
+            exit 1
+          fi
+
+          ls -lh "$HOME/blender/blender"
+
+  # ============================================================================
   # JOB 1: RENDER 10 BATCH SECARA PARALEL DI BLENDER CYCLES
   # ============================================================================
   render-batch:
     name: Render Batch ${{ matrix.batch }}/9
+    needs: prepare-blender
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -36,27 +92,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache Blender ${{ env.BLENDER_VERSION }}
-        id: cache-blender
+      - name: Restore Blender ${{ env.BLENDER_VERSION }} from cache
         uses: actions/cache@v4
         with:
-          path: /opt/blender
-          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
 
-      - name: Install Blender & system dependencies
+      - name: Install system dependencies & verify Blender
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             curl xz-utils libxi6 libxkbcommon0 libxrender1 \
             libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
 
-          if [ ! -x /opt/blender/blender ]; then
-            sudo mkdir -p /opt/blender
-            sudo chown -R "$USER":"$USER" /opt/blender
-            curl -fSL "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
-              | tar -xJ --strip-components=1 -C /opt/blender
+          if [ ! -x "$HOME/blender/blender" ]; then
+            echo "Cache miss tak terduga, unduh cadangan dari mirror..."
+            mkdir -p "$HOME/blender"
+            curl -fSL -A "Mozilla/5.0" --retry 3 \
+              "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+              -o /tmp/blender.tar.xz
+            tar -xf /tmp/blender.tar.xz --strip-components=1 -C "$HOME/blender"
+            rm -f /tmp/blender.tar.xz
           fi
-          /opt/blender/blender --version
+
+          "$HOME/blender/blender" --version
 
       - name: Generate Python Realistic Cycles Setup Script
         run: |
@@ -79,7 +138,6 @@ jobs:
               scene.render.engine = 'CYCLES'
               scene.cycles.device = 'CPU'
 
-              # Sampling & OpenImageDenoise (OIDN)
               scene.cycles.samples = SAMPLES
               scene.cycles.use_adaptive_sampling = True
               scene.cycles.adaptive_threshold = 0.025
@@ -91,7 +149,6 @@ jobs:
               if hasattr(scene.cycles, "denoising_prefilter"):
                   scene.cycles.denoising_prefilter = 'ACCURATE'
 
-              # Pantulan cahaya realistis
               scene.cycles.max_bounces = 8
               scene.cycles.diffuse_bounces = 4
               scene.cycles.glossy_bounces = 4
@@ -99,7 +156,6 @@ jobs:
               scene.cycles.transparent_max_bounces = 8
               scene.cycles.volume_bounces = 0
 
-              # Color Management AgX
               try:
                   scene.view_settings.view_transform = 'AgX'
                   scene.view_settings.look = 'AgX - Medium High Contrast'
@@ -107,7 +163,6 @@ jobs:
                   pass
               scene.view_settings.exposure = 0.0
 
-              # Resolusi & Motion Blur
               scene.render.resolution_x = 1920
               scene.render.resolution_y = 1080
               scene.render.resolution_percentage = RES_PERCENT
@@ -120,10 +175,6 @@ jobs:
               scene.render.image_settings.color_mode = 'RGBA'
 
           def build_fallback_demo_village(scene):
-              """
-              Dipakai HANYA jika file scene/desa.blend belum ada di repo.
-              Kompatibel dengan Blender 5.x (MULTIPLE_SCATTERING Sky + AgX + PBR).
-              """
               bpy.ops.wm.read_factory_settings(use_empty=True)
               scene = bpy.context.scene
               random.seed(42)
@@ -138,8 +189,6 @@ jobs:
               out = nt.nodes.new("ShaderNodeOutputWorld")
               bg = nt.nodes.new("ShaderNodeBackground")
               sky = nt.nodes.new("ShaderNodeTexSky")
-
-              # Blender 5.0+ mengganti 'NISHITA' menjadi 'MULTIPLE_SCATTERING' / 'SINGLE_SCATTERING'
               sky.sky_type = 'MULTIPLE_SCATTERING'
               if hasattr(sky, "sun_disc"):
                   sky.sun_disc = False
@@ -156,7 +205,7 @@ jobs:
               nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
               nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
-              # Tambah Sun Lamp fisik agar bayangan tajam & cepat di CPU
+              # Lampu Matahari Fisik
               bpy.ops.object.light_add(type='SUN', location=(0, 0, 20))
               sun_obj = bpy.context.active_object
               sun_obj.rotation_euler = (math.radians(72.0), 0.0, math.radians(-35.0))
@@ -199,7 +248,6 @@ jobs:
                   if dist_road > 2.2:
                       v.co.z = math.sin(v.co.x * 0.12) * math.cos(v.co.y * 0.12) * 1.4 + (dist_road - 2.2) * 0.08
 
-              # Jalan tanah berkelok
               bpy.ops.mesh.primitive_grid_add(x_subdivisions=50, y_subdivisions=6, size=1, location=(0, 0, 0.04))
               road = bpy.context.active_object
               road.scale = (75, 3.6, 1)
@@ -255,7 +303,7 @@ jobs:
               add_moving_placeholder("Human_2", -4.2, 3.1, 0.3, 1.62, mat_human)
               add_moving_placeholder("Animal_1", 1.5, 6.0, 0.9, 0.9, mat_animal)
 
-              # 6. Kamera Sinematik dengan Depth of Field & Gerakan Tracking 7 detik
+              # 6. Kamera Sinematik
               bpy.ops.object.camera_add(location=(-11.0, -3.5, 2.2))
               cam = bpy.context.active_object
               scene.camera = cam
@@ -310,7 +358,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/frames"
 
           if [ -f "$BLEND_FILE" ]; then
-            /opt/blender/blender -b "$BLEND_FILE" \
+            "$HOME/blender/blender" -b "$BLEND_FILE" \
               --python-exit-code 1 \
               -P render_setup.py \
               -E CYCLES \
@@ -318,7 +366,7 @@ jobs:
               -F PNG \
               -s "$START_FRAME" -e "$END_FRAME" -a
           else
-            /opt/blender/blender -b \
+            "$HOME/blender/blender" -b \
               --python-exit-code 1 \
               -P render_setup.py \
               -E CYCLES \
@@ -335,7 +383,7 @@ jobs:
           retention-days: 1
 
   # ============================================================================
-  # JOB 2: GABUNGKAN 210 FRAME MENJADI VIDEO MP4 7 DETIK ULTRA-REALISTIS
+  # JOB 2: GABUNGKAN 210 FRAME MENJADI VIDEO MP4 7 DETIK
   # ============================================================================
   merge-video:
     name: Merge 210 Frames -> 7s MP4
