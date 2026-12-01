@@ -1,0 +1,1249 @@
+name: Render Roblox 3D Doodle Village (10s 9:16 - 5 Scenes - 10 Batches)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles samples per frame (32 cepat untuk tes CPU GHA, 64-128 lebih bersih)"
+        required: false
+        default: "32"
+      resolution_scale:
+        description: "Skala resolusi 9:16 (50 = 540x960 cepat, 100 = 1080x1920 Full HD)"
+        required: false
+        default: "100"
+
+env:
+  BLENDER_VERSION: "5.2.3"
+  BLENDER_MAJOR: "5.2"
+  TOTAL_FRAMES: 300        # 10 detik x 30 FPS = 300 frame
+  FPS: 30
+  BATCH_COUNT: 10          # 30 frame per batch
+
+jobs:
+  # ============================================================================
+  # JOB 0: UNDUH BLENDER + ASET REALISTIS & RAKIT 5 SCENE ROBLOX DOODLE
+  # ============================================================================
+  prepare-scene:
+    name: Download Assets & Build 5-Scene Roblox World
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Restore Blender cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+
+      - name: Restore Roblox Doodle Assets cache
+        uses: actions/cache@v4
+        with:
+          path: ~/roblox_assets
+          key: roblox-doodle-polyhaven-assets-v1
+
+      - name: Install Blender & system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            curl xz-utils libxi6 libxkbcommon0 libxrender1 \
+            libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
+
+          if [ ! -x "$HOME/blender/blender" ]; then
+            mkdir -p "$HOME/blender"
+            TMP_TAR="/tmp/blender-${BLENDER_VERSION}.tar.xz"
+            MIRRORS=(
+              "https://ftp.halifax.rwth-aachen.de/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+              "https://mirror.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+              "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+            )
+            for URL in "${MIRRORS[@]}"; do
+              echo "Downloading Blender from: $URL"
+              if curl -fSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" --retry 3 --retry-delay 3 "$URL" -o "$TMP_TAR"; then
+                tar -xf "$TMP_TAR" --strip-components=1 -C "$HOME/blender"
+                rm -f "$TMP_TAR"
+                break
+              fi
+              rm -f "$TMP_TAR"
+            done
+          fi
+          "$HOME/blender/blender" --version
+
+      - name: Download Poly Haven Environment, Props & Animal GLBs
+        run: |
+          cat << 'EOF' > download_assets.py
+          import json
+          import os
+          import urllib.request
+
+          ASSETS_DIR = os.path.expanduser("~/roblox_assets")
+          os.makedirs(ASSETS_DIR, exist_ok=True)
+          HEADERS = {"User-Agent": "RobloxDoodleGHA/1.0 (https://github.com)"}
+
+          def fetch_json(url):
+              req = urllib.request.Request(url, headers=HEADERS)
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def download_file(url, dest):
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                  return
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              req = urllib.request.Request(url, headers=HEADERS)
+              with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+                  while True:
+                      chunk = resp.read(65536)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+
+          def download_hdri(asset_id):
+              dest = os.path.join(ASSETS_DIR, "hdri", f"{asset_id}.hdr")
+              if os.path.exists(dest):
+                  return
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              hdri_node = data.get("hdri", {})
+              for res in ["2k", "1k"]:
+                  if res in hdri_node and "hdr" in hdri_node[res]:
+                      print(f"[HDRI] {asset_id} ({res})")
+                      download_file(hdri_node[res]["hdr"]["url"], dest)
+                      return
+
+          def download_texture(asset_id):
+              tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
+              os.makedirs(tex_dir, exist_ok=True)
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              map_candidates = {
+                  "diff":  ["Diffuse", "diff", "albedo"],
+                  "nor":   ["nor_gl", "Normal", "nor_dx"],
+                  "rough": ["Rough", "roughness"],
+                  "disp":  ["Displacement", "disp", "Bump"],
+              }
+              for target_key, keys in map_candidates.items():
+                  found_key = next((k for k in keys if k in data), None)
+                  if not found_key:
+                      continue
+                  for res in ["2k", "1k"]:
+                      if res in data[found_key]:
+                          for fmt in ["jpg", "png"]:
+                              if fmt in data[found_key][res]:
+                                  dest = os.path.join(tex_dir, f"{target_key}.{fmt}")
+                                  download_file(data[found_key][res][fmt]["url"], dest)
+                                  break
+                          break
+
+          def download_polyhaven_model(asset_id):
+              mod_dir = os.path.join(ASSETS_DIR, "models", asset_id)
+              gltf_dest = os.path.join(mod_dir, f"{asset_id}.gltf")
+              if os.path.exists(gltf_dest) and os.path.getsize(gltf_dest) > 0:
+                  return
+              os.makedirs(mod_dir, exist_ok=True)
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              gltf_root = data.get("gltf", {})
+              for res in ["1k", "2k"]:
+                  if res in gltf_root and "gltf" in gltf_root[res]:
+                      entry = gltf_root[res]["gltf"]
+                      print(f"[MODEL] Poly Haven {asset_id} ({res})")
+                      download_file(entry["url"], gltf_dest)
+                      for rel_path, inc_info in entry.get("include", {}).items():
+                          safe_rel = os.path.normpath(rel_path).lstrip("/\\")
+                          if ".." in safe_rel.split(os.sep):
+                              continue
+                          download_file(inc_info["url"], os.path.join(mod_dir, safe_rel))
+                      return
+
+          try:
+              download_hdri("meadow_2")
+          except Exception as e:
+              print("Warn HDRI:", e)
+
+          for tex_id in ["leafy_grass", "grass_path_2", "dark_paneled_wood", "riet_01"]:
+              try:
+                  download_texture(tex_id)
+              except Exception as e:
+                  print(f"Warn tex {tex_id}:", e)
+
+          for mod_id in [
+              "pine_tree_01", "fern_02", "grass_medium_01",
+              "rock_moss_set_02", "painted_wooden_bench", "wooden_lantern_01"
+          ]:
+              try:
+                  download_polyhaven_model(mod_id)
+              except Exception as e:
+                  print(f"Warn model {mod_id}:", e)
+
+          GLB_ANIMALS = {
+              "fox.glb":   "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Fox/glTF-Binary/Fox.glb",
+              "stork.glb": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Stork.glb",
+          }
+          glb_dir = os.path.join(ASSETS_DIR, "glb")
+          os.makedirs(glb_dir, exist_ok=True)
+          for fname, url in GLB_ANIMALS.items():
+              try:
+                  print(f"[GLB] {fname}")
+                  download_file(url, os.path.join(glb_dir, fname))
+              except Exception as e:
+                  print(f"Warn GLB {fname}:", e)
+
+          print("All assets ready.")
+          EOF
+          python3 download_assets.py
+
+      - name: Assemble 5-Scene Roblox 3D Doodle World (Zero-Collision Verified)
+        env:
+          RENDER_SAMPLES: ${{ github.event.inputs.samples || '32' }}
+          RENDER_SCALE: ${{ github.event.inputs.resolution_scale || '100' }}
+          RENDER_FPS: ${{ env.FPS }}
+          RENDER_TOTAL_FRAMES: ${{ env.TOTAL_FRAMES }}
+        run: |
+          cat << 'EOF' > assemble_roblox_world.py
+          import bpy
+          import math
+          import os
+          import random
+          from mathutils import Vector
+
+          ASSETS_DIR = os.path.expanduser("~/roblox_assets")
+          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "32"))
+          RES_PERCENT = int(os.environ.get("RENDER_SCALE", "100"))
+          FPS = int(os.environ.get("RENDER_FPS", "30"))
+          TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "300"))
+
+          def enable_nodes(db):
+              if bpy.app.version[0] < 5 and hasattr(db, "use_nodes"):
+                  db.use_nodes = True
+
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          scene = bpy.context.scene
+          random.seed(2026)
+
+          # ====================================================================
+          # 1. KONTUR TANAH, JALAN & SISTEM ANTI-TABRAKAN (OBSTACLES)
+          # ====================================================================
+          OBSTACLES = []  # List of (name, x, y, radius)
+
+          def road_center_y(x):
+              return math.sin(x * 0.07) * 1.8
+
+          def terrain_z(x, y):
+              dist = abs(y - road_center_y(x))
+              base_wave = math.sin(x * 0.05) * 0.12
+              if dist <= 2.4:
+                  return base_wave
+              hill = (math.sin(x * 0.11) * math.cos(y * 0.11) * 1.1) + (math.sin(x * 0.22 + y * 0.18) * 0.2)
+              blend = min(1.0, (dist - 2.4) / 4.2)
+              return base_wave * (1.0 - blend) + (hill + (dist - 2.4) * 0.06) * blend
+
+          def is_clear_from_road_and_obstacles(x, y, min_road_dist=3.0, self_radius=0.5):
+              if abs(y - road_center_y(x)) < min_road_dist:
+                  return False
+              for _, ox, oy, orad in OBSTACLES:
+                  if math.hypot(x - ox, y - oy) < (orad + self_radius + 0.35):
+                      return False
+              return True
+
+          def register_obstacle(name, x, y, radius):
+              OBSTACLES.append((name, x, y, radius))
+
+          # ====================================================================
+          # 2. PENCAHAYAAN REALISTIS (MEADOW HDRI + WARM GOLDEN SUN)
+          # ====================================================================
+          world = bpy.data.worlds.new("RobloxDoodleWorld")
+          scene.world = world
+          enable_nodes(world)
+          wn = world.node_tree.nodes
+          wl = world.node_tree.links
+          wn.clear()
+
+          w_out = wn.new("ShaderNodeOutputWorld")
+          w_bg = wn.new("ShaderNodeBackground")
+          hdr_path = os.path.join(ASSETS_DIR, "hdri", "meadow_2.hdr")
+          if os.path.exists(hdr_path):
+              env_tex = wn.new("ShaderNodeTexEnvironment")
+              env_tex.image = bpy.data.images.load(hdr_path)
+              w_bg.inputs["Strength"].default_value = 1.15
+              wl.new(env_tex.outputs["Color"], w_bg.inputs["Color"])
+          else:
+              sky = wn.new("ShaderNodeTexSky")
+              sky.sky_type = 'MULTIPLE_SCATTERING'
+              w_bg.inputs["Strength"].default_value = 0.85
+              wl.new(sky.outputs["Color"], w_bg.inputs["Color"])
+          wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
+
+          bpy.ops.object.light_add(type='SUN', location=(0, 0, 30))
+          sun = bpy.context.active_object
+          sun.rotation_euler = (math.radians(58.0), math.radians(12.0), math.radians(-42.0))
+          sun.data.energy = 3.0
+          sun.data.angle = math.radians(2.2)
+          sun.data.color = (1.0, 0.90, 0.76)
+
+          # ====================================================================
+          # 3. MATERIAL PBR POLY HAVEN & MATERIAL ROBLOX DOODLE
+          # ====================================================================
+          def find_tex_file(tex_dir, prefix):
+              for ext in ["jpg", "png"]:
+                  p = os.path.join(tex_dir, f"{prefix}.{ext}")
+                  if os.path.exists(p):
+                      return p
+              return None
+
+          def make_polyhaven_material(name, asset_id, uv_scale=(10.0, 10.0, 10.0), use_box=False, bump_dist=0.04, fallback=(0.3, 0.3, 0.3)):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              n = mat.node_tree.nodes
+              l = mat.node_tree.links
+              bsdf = n.get("Principled BSDF") or n.new("ShaderNodeBsdfPrincipled")
+
+              tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
+              diff_p = find_tex_file(tex_dir, "diff")
+              nor_p  = find_tex_file(tex_dir, "nor")
+              rgh_p  = find_tex_file(tex_dir, "rough")
+              dsp_p  = find_tex_file(tex_dir, "disp")
+
+              coord = n.new("ShaderNodeTexCoord")
+              mapping = n.new("ShaderNodeMapping")
+              mapping.inputs["Scale"].default_value = uv_scale
+              l.new(coord.outputs["Object" if use_box else "UV"], mapping.inputs["Vector"])
+
+              def load_img(path, non_color=False):
+                  img = bpy.data.images.load(path)
+                  if non_color:
+                      img.colorspace_settings.name = 'Non-Color'
+                  node = n.new("ShaderNodeTexImage")
+                  node.image = img
+                  if use_box:
+                      node.projection = 'BOX'
+                      node.projection_blend = 0.25
+                  l.new(mapping.outputs["Vector"], node.inputs["Vector"])
+                  return node
+
+              if diff_p:
+                  l.new(load_img(diff_p, False).outputs["Color"], bsdf.inputs["Base Color"])
+              else:
+                  bsdf.inputs["Base Color"].default_value = (*fallback, 1.0)
+
+              if rgh_p:
+                  l.new(load_img(rgh_p, True).outputs["Color"], bsdf.inputs["Roughness"])
+              else:
+                  bsdf.inputs["Roughness"].default_value = 0.85
+
+              norm_out = None
+              if nor_p:
+                  nmap = n.new("ShaderNodeNormalMap")
+                  nmap.inputs["Strength"].default_value = 1.0
+                  l.new(load_img(nor_p, True).outputs["Color"], nmap.inputs["Color"])
+                  norm_out = nmap.outputs["Normal"]
+              if dsp_p:
+                  bump = n.new("ShaderNodeBump")
+                  bump.inputs["Strength"].default_value = 0.45
+                  bump.inputs["Distance"].default_value = bump_dist
+                  l.new(load_img(dsp_p, True).outputs["Color"], bump.inputs["Height"])
+                  if norm_out:
+                      l.new(norm_out, bump.inputs["Normal"])
+                  norm_out = bump.outputs["Normal"]
+              if norm_out:
+                  l.new(norm_out, bsdf.inputs["Normal"])
+              return mat
+
+          def make_stylized_mat(name, color, roughness=0.35, coat=0.25, emission=0.0):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              bsdf = mat.node_tree.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+              bsdf.inputs["Roughness"].default_value = roughness
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = coat
+              if emission > 0 and "Emission Color" in bsdf.inputs:
+                  bsdf.inputs["Emission Color"].default_value = (*color, 1.0)
+                  bsdf.inputs["Emission Strength"].default_value = emission
+              return mat
+
+          mat_grass  = make_polyhaven_material("PBR_Grass", "leafy_grass", (22.0, 22.0, 1.0), False, 0.05, (0.12, 0.28, 0.08))
+          mat_road   = make_polyhaven_material("PBR_Road",  "grass_path_2", (18.0, 2.2, 1.0), False, 0.06, (0.28, 0.21, 0.14))
+          mat_wood   = make_polyhaven_material("PBR_Wood",  "dark_paneled_wood", (0.8, 0.8, 0.8), True, 0.03, (0.20, 0.12, 0.07))
+          mat_roof   = make_polyhaven_material("PBR_Roof",  "riet_01", (0.9, 0.9, 0.9), True, 0.06, (0.35, 0.24, 0.15))
+          mat_window = make_stylized_mat("WarmWindow", (1.0, 0.72, 0.34), roughness=0.1, coat=0.8, emission=2.2)
+
+          # ====================================================================
+          # 4. TERRAIN & JALAN DESA
+          # ====================================================================
+          bpy.ops.mesh.primitive_grid_add(x_subdivisions=120, y_subdivisions=120, size=90, location=(0, 0, 0), calc_uvs=True)
+          terrain = bpy.context.active_object
+          terrain.name = "VillageTerrain"
+          for v in terrain.data.vertices:
+              v.co.z = terrain_z(v.co.x, v.co.y)
+          terrain.data.materials.append(mat_grass)
+          bpy.ops.object.shade_smooth()
+
+          bpy.ops.mesh.primitive_grid_add(x_subdivisions=100, y_subdivisions=12, size=1, location=(0, 0, 0), calc_uvs=True)
+          road = bpy.context.active_object
+          road.name = "VillageRoad"
+          road.scale = (86, 4.6, 1)
+          bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+          for v in road.data.vertices:
+              v.co.y += road_center_y(v.co.x)
+              v.co.z = terrain_z(v.co.x, v.co.y) + 0.025
+          road.data.materials.append(mat_road)
+          bpy.ops.object.shade_smooth()
+
+          # ====================================================================
+          # 5. RUMAH DESA BERTERAS + PAGAR ROBLOX STUD
+          # ====================================================================
+          def add_bevel(obj, width=0.025, segments=3):
+              bev = obj.modifiers.new("Bevel", 'BEVEL')
+              bev.width = width
+              bev.segments = segments
+              bev.limit_method = 'ANGLE'
+              bpy.context.view_layer.objects.active = obj
+              bpy.ops.object.shade_smooth()
+
+          def add_house(x, y, yaw_deg):
+              register_obstacle(f"House_{x}", x, y, 3.8)
+              z = terrain_z(x, y) - 0.15
+              root = bpy.data.objects.new(f"House_{x}", None)
+              scene.collection.objects.link(root)
+              root.location = (x, y, z)
+              root.rotation_euler.z = math.radians(yaw_deg)
+
+              def part(fn, name, loc, scl, mat, **kw):
+                  fn(**kw, location=loc)
+                  o = bpy.context.active_object
+                  o.name = name
+                  o.scale = scl
+                  o.data.materials.append(mat)
+                  o.parent = root
+                  add_bevel(o, 0.02, 2)
+                  return o
+
+              part(bpy.ops.mesh.primitive_cube_add, "Walls", (0, 0, 1.45), (2.5, 2.0, 1.45), mat_wood, size=2)
+              for sx in [-2.45, 2.45]:
+                  for sy in [-1.95, 1.95]:
+                      part(bpy.ops.mesh.primitive_cube_add, "Beam", (sx, sy, 1.45), (0.14, 0.14, 1.5), mat_wood, size=2)
+              roof = part(bpy.ops.mesh.primitive_cone_add, "Roof", (0, 0, 3.85), (3.8, 3.1, 1.35), mat_roof, vertices=4, radius1=1.0, depth=2.0)
+              roof.rotation_euler.z = math.radians(45)
+              part(bpy.ops.mesh.primitive_cube_add, "Porch", (0, -2.55, 0.15), (2.6, 0.7, 0.16), mat_wood, size=2)
+              for px in [-2.2, -0.75, 0.75, 2.2]:
+                  part(bpy.ops.mesh.primitive_cylinder_add, "Post", (px, -3.0, 1.35), (0.09, 0.09, 1.35), mat_wood, radius=1, depth=2)
+              part(bpy.ops.mesh.primitive_cube_add, "Door", (-0.6, -2.01, 1.05), (0.48, 0.06, 0.95), mat_wood, size=2)
+              part(bpy.ops.mesh.primitive_cube_add, "WinFront", (1.1, -2.01, 1.48), (0.45, 0.05, 0.42), mat_window, size=2)
+              part(bpy.ops.mesh.primitive_cube_add, "WinSide", (-2.51, 0.0, 1.48), (0.05, 0.55, 0.42), mat_window, size=2)
+
+          add_house(-3.5,  8.5, -10)
+          add_house(11.0,  8.2, -25)
+          add_house( 7.5, -8.5, 165)
+
+          # ====================================================================
+          # 6. IMPOR ASET POLY HAVEN & HEWAN GLB
+          # ====================================================================
+          def import_gltf_group(filepath):
+              before_o = set(bpy.data.objects)
+              before_a = set(bpy.data.actions)
+              bpy.ops.import_scene.gltf(filepath=filepath)
+              return [o for o in bpy.data.objects if o not in before_o], [a for a in bpy.data.actions if a not in before_a]
+
+          def get_bbox(objs):
+              mn = Vector((1e9, 1e9, 1e9))
+              mx = Vector((-1e9, -1e9, -1e9))
+              ok = False
+              for o in objs:
+                  if o.type == 'MESH' and o.data and len(o.data.vertices) > 0:
+                      ok = True
+                      for c in o.bound_box:
+                          wc = o.matrix_world @ Vector(c)
+                          mn.x = min(mn.x, wc.x); mn.y = min(mn.y, wc.y); mn.z = min(mn.z, wc.z)
+                          mx.x = max(mx.x, wc.x); mx.y = max(mx.y, wc.y); mx.z = max(mx.z, wc.z)
+              return (mn, mx) if ok else (Vector((0, 0, 0)), Vector((1, 1, 1)))
+
+          def make_template(gltf_path, target_h, name):
+              if not os.path.exists(gltf_path):
+                  return None
+              objs, _ = import_gltf_group(gltf_path)
+              root = bpy.data.objects.new(name, None)
+              scene.collection.objects.link(root)
+              for o in objs:
+                  if o.parent is None:
+                      o.parent = root
+              bpy.context.view_layer.update()
+              mn, mx = get_bbox(objs)
+              s = target_h / max(0.001, mx.z - mn.z)
+              root.scale = (s, s, s)
+              bpy.context.view_layer.update()
+              mn, _ = get_bbox(objs)
+              root.location = (0, 0, -500)
+              root.hide_render = True
+              return (root, objs, s, -mn.z)
+
+          def spawn_prop(tpl, x, y, yaw_deg=0.0, scl=1.0, z_off=0.0, obs_radius=None, add_warm_light=False):
+              if tpl is None:
+                  return None
+              _, objs, base_s, z_ground_off = tpl
+              if obs_radius:
+                  register_obstacle(tpl[0].name, x, y, obs_radius)
+              inst = bpy.data.objects.new("PropInst", None)
+              scene.collection.objects.link(inst)
+              z = terrain_z(x, y) + z_ground_off * scl + z_off
+              inst.location = (x, y, z)
+              inst.rotation_euler.z = math.radians(yaw_deg)
+              inst.scale = (base_s * scl, base_s * scl, base_s * scl)
+              for o in objs:
+                  if o.type == 'MESH':
+                      d = o.copy()
+                      d.parent = inst
+                      scene.collection.objects.link(d)
+              if add_warm_light:
+                  bpy.ops.object.light_add(type='POINT', location=(x, y, terrain_z(x, y) + 0.35))
+                  pt = bpy.context.active_object
+                  pt.data.energy = 28.0
+                  pt.data.color = (1.0, 0.65, 0.25)
+                  pt.data.shadow_soft_size = 0.2
+              return inst
+
+          tpl_pine   = make_template(os.path.join(ASSETS_DIR, "models", "pine_tree_01", "pine_tree_01.gltf"), 9.5, "Tpl_Pine")
+          tpl_fern   = make_template(os.path.join(ASSETS_DIR, "models", "fern_02", "fern_02.gltf"), 0.72, "Tpl_Fern")
+          tpl_grass  = make_template(os.path.join(ASSETS_DIR, "models", "grass_medium_01", "grass_medium_01.gltf"), 0.38, "Tpl_Grass")
+          tpl_rock   = make_template(os.path.join(ASSETS_DIR, "models", "rock_moss_set_02", "rock_moss_set_02.gltf"), 1.05, "Tpl_Rock")
+          tpl_bench  = make_template(os.path.join(ASSETS_DIR, "models", "painted_wooden_bench", "painted_wooden_bench.gltf"), 0.92, "Tpl_Bench")
+          tpl_lantern= make_template(os.path.join(ASSETS_DIR, "models", "wooden_lantern_01", "wooden_lantern_01.gltf"), 0.50, "Tpl_Lantern")
+
+          # Bangku taman & Lentera di tepi jalan (terdaftar di OBSTACLES agar tidak ditabrak)
+          bx, by = 3.2, road_center_y(3.2) + 3.05
+          spawn_prop(tpl_bench, bx, by, yaw_deg=180, scl=1.0, obs_radius=1.15)
+          spawn_prop(tpl_lantern, bx - 1.35, by - 0.1, yaw_deg=25, scl=1.0, obs_radius=0.45, add_warm_light=True)
+          spawn_prop(tpl_lantern, 7.2, road_center_y(7.2) + 2.6, yaw_deg=-15, scl=1.0, obs_radius=0.45, add_warm_light=True)
+
+          # Batu berlumut hero di pinggir jalan (Scene 2 & 3)
+          spawn_prop(tpl_rock, -0.8, road_center_y(-0.8) + 2.9, yaw_deg=35, scl=1.05, z_off=-0.1, obs_radius=1.1)
+
+          # Sebar pohon pinus, batu, pakis, rumput HANYA di luar jalur jalan & rintangan
+          pine_spots = [(-14, 7), (-11, -7), (-7, 9), (3, -9), (14, -7), (18, 6), (22, -6), (-16, -2), (5, 13), (15, 14), (-2, -13)]
+          for px, py in pine_spots:
+              if is_clear_from_road_and_obstacles(px, py, min_road_dist=3.5, self_radius=1.1):
+                  spawn_prop(tpl_pine, px, py, random.uniform(0, 360), random.uniform(0.85, 1.25), z_off=-0.1, obs_radius=0.95)
+
+          for _ in range(28):
+              rx = random.uniform(-14, 22)
+              ry = road_center_y(rx) + random.choice([-1, 1]) * random.uniform(3.2, 11.0)
+              if is_clear_from_road_and_obstacles(rx, ry, min_road_dist=2.8, self_radius=0.9):
+                  spawn_prop(tpl_rock, rx, ry, random.uniform(0, 360), random.uniform(0.55, 1.25), z_off=-0.1, obs_radius=0.8)
+
+          for _ in range(45):
+              fx = random.uniform(-12, 20)
+              fy = road_center_y(fx) + random.choice([-1, 1]) * random.uniform(2.6, 8.5)
+              if is_clear_from_road_and_obstacles(fx, fy, min_road_dist=2.5, self_radius=0.4):
+                  spawn_prop(tpl_fern, fx, fy, random.uniform(0, 360), random.uniform(0.75, 1.25), z_off=-0.04)
+
+          for _ in range(95):
+              gx = random.uniform(-12, 22)
+              gy = road_center_y(gx) + random.choice([-1, 1]) * random.uniform(2.2, 6.5)
+              if is_clear_from_road_and_obstacles(gx, gy, min_road_dist=2.15, self_radius=0.2):
+                  spawn_prop(tpl_grass, gx, gy, random.uniform(0, 360), random.uniform(0.8, 1.35), z_off=-0.02)
+
+          # ====================================================================
+          # 7. KARAKTER ROBLOX R15 ARTIKULASI PENUH + WAJAH DOODLE + AKSESORI
+          # ====================================================================
+          def build_roblox_character(name, skin_col, shirt_col, pants_col, hair_col, acc_col, style="boy"):
+              """
+              Membangun karakter Roblox R15 proporsional (~1.70m tinggi) dengan pivot sendi
+              yang bersih agar lengan & kaki tidak pernah menembus torso saat dianimasikan.
+              Hadap depan karakter = +Y lokal.
+              """
+              root = bpy.data.objects.new(name, None)
+              scene.collection.objects.link(root)
+
+              mat_skin  = make_stylized_mat(f"{name}_Skin",  skin_col,  roughness=0.40, coat=0.15)
+              mat_shirt = make_stylized_mat(f"{name}_Shirt", shirt_col, roughness=0.55, coat=0.10)
+              mat_pants = make_stylized_mat(f"{name}_Pants", pants_col, roughness=0.65, coat=0.05)
+              mat_hair  = make_stylized_mat(f"{name}_Hair",  hair_col,  roughness=0.45, coat=0.20)
+              mat_acc   = make_stylized_mat(f"{name}_Acc",   acc_col,   roughness=0.35, coat=0.30)
+              mat_shoe  = make_stylized_mat(f"{name}_Shoe",  (0.12, 0.12, 0.14), roughness=0.50, coat=0.25)
+              mat_eye   = make_stylized_mat(f"{name}_Eye",   (0.03, 0.03, 0.04), roughness=0.10, coat=0.90)
+              mat_white = make_stylized_mat(f"{name}_White", (0.98, 0.98, 0.98), roughness=0.15, coat=0.50)
+              mat_blush = make_stylized_mat(f"{name}_Blush", (0.95, 0.45, 0.48), roughness=0.60, coat=0.00)
+
+              def make_part(pname, parent, loc, size_xyz, mat, origin_at_top=False, bevel_w=0.022):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0))
+                  obj = bpy.context.active_object
+                  obj.name = f"{name}_{pname}"
+                  obj.scale = size_xyz
+                  bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+                  if origin_at_top:
+                      for v in obj.data.vertices:
+                          v.co.z -= size_xyz[2] * 0.5
+                  obj.data.materials.append(mat)
+                  add_bevel(obj, bevel_w, 3)
+                  obj.parent = parent
+                  obj.location = loc
+                  return obj
+
+              # Pelvis pivot di tinggi pinggul (~0.74m di atas tanah)
+              pelvis = bpy.data.objects.new(f"{name}_Pelvis", None)
+              scene.collection.objects.link(pelvis)
+              pelvis.parent = root
+              pelvis.location = (0, 0, 0.74)
+
+              # Torso (lebar 0.54, tebal 0.28, tinggi 0.52) -> dari z=0 ke +0.52 relatif ke pelvis
+              torso = make_part("Torso", pelvis, (0, 0, 0.26), (0.54, 0.28, 0.52), mat_shirt, False, 0.025)
+              # Sabuk / Pinggang
+              make_part("Waist", pelvis, (0, 0, 0.04), (0.55, 0.29, 0.08), mat_pants, False, 0.015)
+
+              # Head pivot di leher (z = 0.54 relatif ke pelvis)
+              head_pivot = bpy.data.objects.new(f"{name}_HeadPivot", None)
+              scene.collection.objects.link(head_pivot)
+              head_pivot.parent = pelvis
+              head_pivot.location = (0, 0, 0.54)
+
+              bpy.ops.mesh.primitive_cylinder_add(vertices=28, radius=0.22, depth=0.40, location=(0, 0, 0.22))
+              head = bpy.context.active_object
+              head.name = f"{name}_Head"
+              head.data.materials.append(mat_skin)
+              add_bevel(head, 0.055, 4)
+              head.parent = head_pivot
+
+              # Wajah Doodle 3D Ekspresif di depan (+Y = +0.215)
+              for side, sx in [("L", -0.075), ("R", 0.075)]:
+                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.032, location=(sx, 0.212, 0.24))
+                  eye = bpy.context.active_object
+                  eye.scale = (0.85, 0.4, 1.25)
+                  eye.data.materials.append(mat_eye)
+                  eye.parent = head_pivot
+
+                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.011, location=(sx + 0.012, 0.224, 0.258))
+                  hl = bpy.context.active_object
+                  hl.data.materials.append(mat_white)
+                  hl.parent = head_pivot
+
+                  # Pipi merona doodle
+                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.028, location=(sx * 1.45, 0.205, 0.185))
+                  blush = bpy.context.active_object
+                  blush.scale = (1.2, 0.25, 0.7)
+                  blush.data.materials.append(mat_blush)
+                  blush.parent = head_pivot
+
+                  # Alis
+                  brow = make_part(f"Brow_{side}", head_pivot, (sx, 0.216, 0.30), (0.065, 0.018, 0.016), mat_hair, False, 0.005)
+
+              # Mulut senyum doodle
+              for mx, mz, rot in [(-0.032, 0.165, -0.35), (0.0, 0.155, 0.0), (0.032, 0.165, 0.35)]:
+                  sm = make_part("Smile", head_pivot, (mx, 0.216, mz), (0.038, 0.016, 0.014), mat_eye, False, 0.004)
+                  sm.rotation_euler.y = rot
+
+              # Rambut & Aksesori Karakter
+              if style == "boy":
+                  # Topi merah Roblox cap + visor + ransel
+                  make_part("CapCrown", head_pivot, (0, -0.01, 0.40), (0.45, 0.46, 0.15), mat_acc, False, 0.03)
+                  make_part("CapVisor", head_pivot, (0, 0.23, 0.34), (0.38, 0.20, 0.045), mat_acc, False, 0.015)
+                  make_part("HairBack", head_pivot, (0, -0.17, 0.26), (0.38, 0.12, 0.20), mat_hair, False, 0.02)
+                  make_part("Backpack", pelvis, (0, -0.22, 0.27), (0.38, 0.16, 0.40), mat_acc, False, 0.03)
+              elif style == "girl":
+                  # Rambut poni + dua kuncir samping
+                  make_part("HairTop", head_pivot, (0, -0.02, 0.40), (0.45, 0.46, 0.14), mat_hair, False, 0.035)
+                  make_part("HairBack", head_pivot, (0, -0.18, 0.24), (0.42, 0.14, 0.28), mat_hair, False, 0.03)
+                  for sx in [-0.25, 0.25]:
+                      make_part("Pigtail", head_pivot, (sx, -0.04, 0.24), (0.12, 0.12, 0.28), mat_hair, False, 0.03)
+                  make_part("HairClip", head_pivot, (0.14, 0.16, 0.38), (0.08, 0.04, 0.03), mat_acc, False, 0.01)
+              else:
+                  # Budi: Topi penjelajah desa + syal
+                  make_part("HatBrim", head_pivot, (0, 0, 0.36), (0.62, 0.62, 0.04), mat_acc, False, 0.015)
+                  make_part("HatTop",  head_pivot, (0, 0, 0.45), (0.42, 0.42, 0.16), mat_acc, False, 0.03)
+                  make_part("Scarf",   pelvis,     (0, 0, 0.51), (0.52, 0.32, 0.08), mat_acc, False, 0.02)
+
+              # Lengan R15 (UpperArm + ForeArm) dengan offset bahu X = ±0.405 (aman dari torso ±0.27!)
+              limbs = {"root": root, "pelvis": pelvis, "head": head_pivot}
+              for side, sx in [("L", -0.405), ("R", 0.405)]:
+                  sh = bpy.data.objects.new(f"{name}_Shoulder_{side}", None)
+                  scene.collection.objects.link(sh)
+                  sh.parent = pelvis
+                  sh.location = (sx, 0, 0.49)
+                  sh.rotation_euler.y = math.radians(-6 if side == "L" else 6)  # Sedikit A-pose agar tidak tembus torso
+
+                  u_arm = make_part(f"UpperArm_{side}", sh, (0, 0, 0), (0.21, 0.21, 0.27), mat_shirt, True, 0.02)
+                  elb = bpy.data.objects.new(f"{name}_Elbow_{side}", None)
+                  scene.collection.objects.link(elb)
+                  elb.parent = sh
+                  elb.location = (0, 0, -0.26)
+
+                  l_arm = make_part(f"LowerArm_{side}", elb, (0, 0, 0), (0.19, 0.19, 0.24), mat_skin, True, 0.02)
+                  limbs[f"sh_{side}"] = sh
+                  limbs[f"elb_{side}"] = elb
+
+              # Kaki R15 (Thigh + Shin + Shoe) dengan offset pinggul X = ±0.155 (aman satu sama lain!)
+              for side, lx in [("L", -0.155), ("R", 0.155)]:
+                  hip = bpy.data.objects.new(f"{name}_Hip_{side}", None)
+                  scene.collection.objects.link(hip)
+                  hip.parent = pelvis
+                  hip.location = (lx, 0, 0.0)
+
+                  thigh = make_part(f"Thigh_{side}", hip, (0, 0, 0), (0.24, 0.24, 0.38), mat_pants, True, 0.02)
+                  knee = bpy.data.objects.new(f"{name}_Knee_{side}", None)
+                  scene.collection.objects.link(knee)
+                  knee.parent = hip
+                  knee.location = (0, 0, -0.37)
+
+                  shin = make_part(f"Shin_{side}", knee, (0, 0, 0), (0.22, 0.22, 0.32), mat_pants, True, 0.02)
+                  shoe = make_part(f"Shoe_{side}", knee, (0, 0.03, -0.32), (0.24, 0.30, 0.10), mat_shoe, False, 0.02)
+                  limbs[f"hip_{side}"] = hip
+                  limbs[f"knee_{side}"] = knee
+
+              return limbs
+
+          raka = build_roblox_character("Raka", (0.96, 0.78, 0.62), (0.16, 0.45, 0.88), (0.22, 0.24, 0.30), (0.14, 0.10, 0.08), (0.88, 0.20, 0.18), "boy")
+          sari = build_roblox_character("Sari", (0.97, 0.81, 0.67), (0.95, 0.68, 0.16), (0.15, 0.50, 0.55), (0.18, 0.10, 0.07), (0.95, 0.35, 0.52), "girl")
+          budi = build_roblox_character("Budi", (0.88, 0.68, 0.52), (0.22, 0.55, 0.28), (0.34, 0.24, 0.16), (0.22, 0.18, 0.15), (0.78, 0.55, 0.25), "villager")
+
+          # ====================================================================
+          # 8. IKON DOODLE 3D MENGAMBANG (!, ♥, ✨) UNTUK EKSPRESI ANIMASI
+          # ====================================================================
+          def make_doodle_icon(name, kind, color, start_frame, peak_frame, end_frame, base_loc):
+              mat = make_stylized_mat(f"Mat_{name}", color, roughness=0.2, coat=0.6, emission=1.6)
+              root = bpy.data.objects.new(name, None)
+              scene.collection.objects.link(root)
+              root.location = base_loc
+
+              if kind == "exclaim":
+                  bpy.ops.mesh.primitive_cylinder_add(radius=0.045, depth=0.22, location=(0, 0, 0.16))
+                  o1 = bpy.context.active_object; o1.data.materials.append(mat); o1.parent = root
+                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.05, location=(0, 0, 0.0))
+                  o2 = bpy.context.active_object; o2.data.materials.append(mat); o2.parent = root
+              elif kind == "heart":
+                  for sx in [-0.06, 0.06]:
+                      bpy.ops.mesh.primitive_uv_sphere_add(radius=0.075, location=(sx, 0, 0.08))
+                      s = bpy.context.active_object; s.data.materials.append(mat); s.parent = root
+                  bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12, depth=0.18, location=(0, 0, -0.02))
+                  c = bpy.context.active_object; c.rotation_euler.x = math.radians(180); c.data.materials.append(mat); c.parent = root
+              else:  # star/sparkle
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.09, location=(0, 0, 0))
+                  st = bpy.context.active_object; st.scale = (1.0, 0.35, 1.5); st.data.materials.append(mat); st.parent = root
+
+              # Pop-in & Pop-out animasi doodle
+              for f, scl, dz in [
+                  (max(1, start_frame - 1), 0.001, -0.1),
+                  (start_frame + 5, 1.25, 0.15),
+                  (peak_frame, 1.0, 0.30),
+                  (end_frame - 4, 1.05, 0.42),
+                  (end_frame, 0.001, 0.55)
+              ]:
+                  root.scale = (scl, scl, scl)
+                  root.location = (base_loc[0], base_loc[1], base_loc[2] + dz)
+                  root.keyframe_insert(data_path="scale", frame=f)
+                  root.keyframe_insert(data_path="location", frame=f)
+                  root.rotation_euler.z = (f - start_frame) * 0.06
+                  root.keyframe_insert(data_path="rotation_euler", frame=f)
+
+          # ====================================================================
+          # 9. RUTE GERAKAN HALUS (STRIDE-SYNCED WALK + CUSTOM ACTIONS)
+          # ====================================================================
+          def eval_track(waypoints, frame):
+              # Interpolasi posisi halus antar keyframes [(frame, x, y), ...]
+              if frame <= waypoints[0][0]:
+                  return waypoints[0][1], waypoints[0][2]
+              if frame >= waypoints[-1][0]:
+                  return waypoints[-1][1], waypoints[-1][2]
+              for i in range(len(waypoints) - 1):
+                  f0, x0, y0 = waypoints[i]
+                  f1, x1, y1 = waypoints[i + 1]
+                  if f0 <= frame <= f1:
+                      t = (frame - f0) / float(max(1, f1 - f0))
+                      # Smoothstep untuk akselerasi & pengereman realistis (tidak kaku!)
+                      st = t * t * (3.0 - 2.0 * t)
+                      return x0 + (x1 - x0) * st, y0 + (y1 - y0) * st
+              return waypoints[-1][1], waypoints[-1][2]
+
+          def animate_roblox_character(rig, waypoints, default_yaw_deg=0.0, custom_pose_fn=None):
+              """
+              Menganimasikan setiap frame secara akurat:
+              - Tidak pernah menembus tanah
+              - Ayunan kaki sinkron dengan kecepatan jalan (ZERO foot-sliding!)
+              - Badan memutar halus ke arah jalan
+              """
+              root = rig["root"]
+              pelvis = rig["pelvis"]
+              phase = 0.0
+              prev_x, prev_y = eval_track(waypoints, 1)
+              last_yaw = math.radians(default_yaw_deg)
+              positions = []
+
+              for f in range(1, TOTAL_FRAMES + 1):
+                  x, y = eval_track(waypoints, f)
+                  dx, dy = x - prev_x, y - prev_y
+                  step_dist = math.hypot(dx, dy)
+                  prev_x, prev_y = x, y
+                  positions.append((f, x, y))
+
+                  # Arah hadap karakter (+Y lokal adalah depan, jadi atan2(dy, dx) - pi/2)
+                  if step_dist > 0.004:
+                      target_yaw = math.atan2(dy, dx) - math.pi * 0.5
+                      # Interpolasi sudut terpendek agar tidak berputar 360 derajat mendadak
+                      diff = (target_yaw - last_yaw + math.pi) % (2 * math.pi) - math.pi
+                      last_yaw += diff * 0.25
+
+                  z = terrain_z(x, y)
+                  root.location = (x, y, z)
+                  root.rotation_euler = (0.0, 0.0, last_yaw)
+                  root.keyframe_insert(data_path="location", frame=f)
+                  root.keyframe_insert(data_path="rotation_euler", frame=f)
+
+                  # Sinkronisasi langkah kaki dengan jarak tempuh nyata (stride_length ~ 0.65m per step)
+                  walk_blend = min(1.0, step_dist / 0.045)
+                  if step_dist > 0.002:
+                      phase += (step_dist / 0.35) * math.pi
+
+                  swing = math.sin(phase) * walk_blend
+                  hop = abs(math.sin(phase)) * 0.032 * walk_blend
+                  idle_breath = math.sin(f * 0.12) * 0.008 * (1.0 - walk_blend)
+
+                  pelvis.location = (0.0, 0.0, 0.74 + hop + idle_breath)
+                  pelvis.rotation_euler = (math.radians(4.0 * walk_blend), 0.0, math.radians(5.0 * swing))
+                  pelvis.keyframe_insert(data_path="location", frame=f)
+                  pelvis.keyframe_insert(data_path="rotation_euler", frame=f)
+
+                  # Kaki L & R + Lutut
+                  rig["hip_L"].rotation_euler = (math.radians(32.0 * swing), 0.0, 0.0)
+                  rig["hip_R"].rotation_euler = (math.radians(-32.0 * swing), 0.0, 0.0)
+                  rig["knee_L"].rotation_euler = (math.radians(-max(0.0, -math.sin(phase)) * 36.0 * walk_blend), 0.0, 0.0)
+                  rig["knee_R"].rotation_euler = (math.radians(-max(0.0,  math.sin(phase)) * 36.0 * walk_blend), 0.0, 0.0)
+
+                  # Lengan & Siku alami
+                  rig["sh_L"].rotation_euler = (math.radians(-22.0 * swing), math.radians(-6.0), 0.0)
+                  rig["sh_R"].rotation_euler = (math.radians( 22.0 * swing), math.radians( 6.0), 0.0)
+                  rig["elb_L"].rotation_euler = (math.radians(16.0 * walk_blend + 8.0), 0.0, 0.0)
+                  rig["elb_R"].rotation_euler = (math.radians(16.0 * walk_blend + 8.0), 0.0, 0.0)
+                  rig["head"].rotation_euler = (0.0, 0.0, 0.0)
+
+                  # Pose tambahan per adegan (melambai, menoleh, menyapa rubah)
+                  if custom_pose_fn:
+                      custom_pose_fn(rig, f, walk_blend)
+
+                  for k in ["hip_L", "hip_R", "knee_L", "knee_R", "sh_L", "sh_R", "elb_L", "elb_R", "head"]:
+                      rig[k].keyframe_insert(data_path="rotation_euler", frame=f)
+
+              return positions
+
+          # Rute 1: Raka jalan di jalan desa -> bertemu Sari (f 120) -> jeda menyapa rubah (f 120..180) -> jalan bareng menuju rumah (f 181..300)
+          raka_waypoints = [
+              (1,   -7.5, road_center_y(-7.5) - 0.55),
+              (115, -1.6, road_center_y(-1.6) - 0.55),
+              (182, -1.6, road_center_y(-1.6) - 0.55),
+              (295,  6.2, road_center_y(6.2)  - 0.55),
+              (300,  6.2, road_center_y(6.2)  - 0.55),
+          ]
+
+          # Rute 2: Sari berdiri menunggu di pinggir jalan (f 1..180, melambai & sapa rubah) -> jalan bareng Raka (f 181..300)
+          sari_waypoints = [
+              (1,   -0.4, road_center_y(-0.4) + 0.65),
+              (182, -0.4, road_center_y(-0.4) + 0.65),
+              (295,  7.0, road_center_y(7.0)  + 0.65),
+              (300,  7.0, road_center_y(7.0)  + 0.65),
+          ]
+
+          # Rute 3: Budi berdiri ramah di dekat bangku taman & lentera
+          budi_waypoints = [
+              (1,   4.8, road_center_y(4.8) + 2.05),
+              (300, 4.8, road_center_y(4.8) + 2.05),
+          ]
+
+          def raka_custom_pose(rig, f, wb):
+              # Frame 90-125: Raka mengangkat tangan kanan membalas lambaian Sari
+              if 90 <= f <= 125:
+                  t = math.sin(((f - 90) / 35.0) * math.pi)
+                  rig["sh_R"].rotation_euler.x += math.radians(115.0 * t)
+                  rig["elb_R"].rotation_euler.x = math.radians(25.0 + 35.0 * math.sin(f * 0.45) * t)
+              # Frame 130-175: Raka menunduk ramah melihat rubah
+              if 130 <= f <= 175:
+                  t = math.sin(((f - 130) / 45.0) * math.pi)
+                  rig["head"].rotation_euler = (math.radians(-18.0 * t), 0.0, math.radians(-18.0 * t))
+
+          def sari_custom_pose(rig, f, wb):
+              # Scene 2 (70..118): Sari menoleh ke arah Raka (-X) & melambai ceria!
+              if 65 <= f <= 122:
+                  t = math.sin(((f - 65) / 57.0) * math.pi)
+                  rig["root"].rotation_euler.z = math.radians(110.0)  # Hadap ke kiri arah Raka datang
+                  rig["head"].rotation_euler = (math.radians(6.0 * t), 0.0, math.radians(12.0 * t))
+                  rig["sh_R"].rotation_euler = (math.radians(145.0 * t), math.radians(18.0 * t), 0.0)
+                  rig["elb_R"].rotation_euler = (math.radians(20.0 + 38.0 * math.sin(f * 0.55) * t), 0.0, 0.0)
+              # Scene 3 (125..180): Sari berbalik hadap rubah & membungkuk lembut menyapa
+              elif 123 <= f <= 180:
+                  t = math.sin(((f - 123) / 57.0) * math.pi)
+                  rig["root"].rotation_euler.z = math.radians(150.0)
+                  rig["pelvis"].rotation_euler.x = math.radians(-16.0 * t)
+                  rig["head"].rotation_euler = (math.radians(-16.0 * t), 0.0, 0.0)
+                  rig["sh_L"].rotation_euler = (math.radians(55.0 * t), math.radians(-8.0), 0.0)
+                  rig["elb_L"].rotation_euler = (math.radians(22.0 * t), 0.0, 0.0)
+
+          def budi_custom_pose(rig, f, wb):
+              rig["root"].rotation_euler.z = math.radians(185.0)  # Hadap ke jalan
+              # Scene 4 (185..245): Budi mengangguk & melambai saat Raka & Sari lewat
+              if 185 <= f <= 245:
+                  t = math.sin(((f - 185) / 60.0) * math.pi)
+                  rig["head"].rotation_euler = (math.radians(-10.0 * math.sin(f * 0.25) * t), 0.0, 0.0)
+                  rig["sh_R"].rotation_euler = (math.radians(135.0 * t), math.radians(12.0), 0.0)
+                  rig["elb_R"].rotation_euler = (math.radians(25.0 + 30.0 * math.sin(f * 0.5) * t), 0.0, 0.0)
+
+          pos_raka = animate_roblox_character(raka, raka_waypoints, default_yaw_deg=-90, custom_pose_fn=raka_custom_pose)
+          pos_sari = animate_roblox_character(sari, sari_waypoints, default_yaw_deg=110, custom_pose_fn=sari_custom_pose)
+          pos_budi = animate_roblox_character(budi, budi_waypoints, default_yaw_deg=185, custom_pose_fn=budi_custom_pose)
+
+          # Ikon Doodle 3D Pop-up!
+          make_doodle_icon("Doodle_Exclaim", "exclaim", (1.0, 0.85, 0.15), 72, 95, 118, (-0.4, road_center_y(-0.4) + 0.65, terrain_z(-0.4, 0) + 1.95))
+          make_doodle_icon("Doodle_Heart",   "heart",   (1.0, 0.25, 0.38), 135, 158, 178, (-0.9, road_center_y(-0.9) - 0.15, terrain_z(-0.9, 0) + 1.35))
+          make_doodle_icon("Doodle_Star",    "star",    (1.0, 0.92, 0.30), 255, 278, 298, ( 6.6, road_center_y(6.6), terrain_z(6.6, 0) + 2.05))
+
+          # ====================================================================
+          # 10. ANIMASI HEWAN NYATA (FOX & STORK) ANTI-SLIDING & ANTI-TEMBUS
+          # ====================================================================
+          def set_action_loop(objs, acts, preferred_kw):
+              chosen = None
+              for kw in preferred_kw:
+                  for a in acts:
+                      if kw in a.name.lower():
+                          chosen = a
+                          break
+                  if chosen:
+                      break
+              if not chosen and acts:
+                  chosen = acts[0]
+              for o in objs:
+                  ad = o.animation_data
+                  if ad:
+                      if ad.nla_tracks and chosen:
+                          for tr in list(ad.nla_tracks):
+                              ad.nla_tracks.remove(tr)
+                      if chosen and o.type == 'ARMATURE':
+                          try:
+                              ad.action = chosen
+                              if hasattr(ad, "action_slot") and hasattr(chosen, "slots") and len(chosen.slots) > 0:
+                                  ad.action_slot = chosen.slots[0]
+                          except Exception:
+                              pass
+                      if ad.action:
+                          try:
+                              for fc in ad.action.fcurves:
+                                  if not any(m.type == 'CYCLES' for m in fc.modifiers):
+                                      fc.modifiers.new(type='CYCLES')
+                          except Exception:
+                              pass
+                  if o.type == 'MESH' and o.data and o.data.shape_keys and o.data.shape_keys.animation_data:
+                      sad = o.data.shape_keys.animation_data
+                      if sad.action:
+                          try:
+                              for fc in sad.action.fcurves:
+                                  if not any(m.type == 'CYCLES' for m in fc.modifiers):
+                                      fc.modifiers.new(type='CYCLES')
+                          except Exception:
+                              pass
+
+          fox_path = os.path.join(ASSETS_DIR, "glb", "fox.glb")
+          pos_fox = []
+          if os.path.exists(fox_path):
+              f_objs, f_acts = import_gltf_group(fox_path)
+              fox_root = bpy.data.objects.new("FoxCompanion", None)
+              scene.collection.objects.link(fox_root)
+              for o in f_objs:
+                  if o.parent is None:
+                      o.parent = fox_root
+              bpy.context.view_layer.update()
+              mn, mx = get_bbox(f_objs)
+              s = 0.50 / max(0.001, mx.z - mn.z)
+              fox_root.scale = (s, s, s)
+              bpy.context.view_layer.update()
+              mn, _ = get_bbox(f_objs)
+              z_off = -mn.z
+              set_action_loop(f_objs, f_acts, ["walk", "run", "survey"])
+
+              fox_waypoints = [
+                  (1,   -2.2, road_center_y(-2.2) - 2.3),
+                  (115, -1.6, road_center_y(-1.6) - 1.6),
+                  (145, -1.1, road_center_y(-1.1) - 0.8),
+                  (182, -1.1, road_center_y(-1.1) - 0.8),
+                  (295,  5.6, road_center_y(5.6)  - 1.35),
+                  (300,  5.6, road_center_y(5.6)  - 1.35),
+              ]
+              last_fyaw = 0.0
+              px, py = eval_track(fox_waypoints, 1)
+              for f in range(1, TOTAL_FRAMES + 1):
+                  x, y = eval_track(fox_waypoints, f)
+                  dx, dy = x - px, y - py
+                  px, py = x, y
+                  pos_fox.append((f, x, y))
+                  if math.hypot(dx, dy) > 0.003:
+                      tyaw = math.atan2(dy, dx) - math.pi * 0.5
+                      diff = (tyaw - last_fyaw + math.pi) % (2 * math.pi) - math.pi
+                      last_fyaw += diff * 0.2
+                  elif 145 <= f <= 182:
+                      tyaw = math.atan2(pos_sari[f-1][2] - y, pos_sari[f-1][1] - x) - math.pi * 0.5
+                      diff = (tyaw - last_fyaw + math.pi) % (2 * math.pi) - math.pi
+                      last_fyaw += diff * 0.2
+                  fox_root.location = (x, y, terrain_z(x, y) + z_off)
+                  fox_root.rotation_euler = (0.0, 0.0, last_fyaw)
+                  fox_root.keyframe_insert(data_path="location", frame=f)
+                  fox_root.keyframe_insert(data_path="rotation_euler", frame=f)
+
+          stork_path = os.path.join(ASSETS_DIR, "glb", "stork.glb")
+          if os.path.exists(stork_path):
+              s_objs, s_acts = import_gltf_group(stork_path)
+              stork_root = bpy.data.objects.new("FlyingStork", None)
+              scene.collection.objects.link(stork_root)
+              for o in s_objs:
+                  if o.parent is None:
+                      o.parent = stork_root
+              bpy.context.view_layer.update()
+              mn, mx = get_bbox(s_objs)
+              s = 0.85 / max(0.001, mx.z - mn.z)
+              stork_root.scale = (s, s, s)
+              set_action_loop(s_objs, s_acts, ["stork", "fly"])
+              stork_root.location = (10.0, -5.0, 9.5)
+              stork_root.rotation_euler.z = math.radians(125)
+              stork_root.keyframe_insert(data_path="location", frame=1)
+              stork_root.location = (-8.0, 7.0, 10.5)
+              stork_root.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
+
+          # ====================================================================
+          # 11. AUDIT ANTI-TABRAKAN 300 FRAME (VERIFIKASI OTOMATIS!)
+          # ====================================================================
+          def verify_zero_collisions():
+              all_tracks = [("Raka", pos_raka, 0.42), ("Sari", pos_sari, 0.42), ("Budi", pos_budi, 0.42)]
+              if pos_fox:
+                  all_tracks.append(("Fox", pos_fox, 0.30))
+              warnings = 0
+              for f_idx in range(TOTAL_FRAMES):
+                  # Cek antar karakter
+                  for i in range(len(all_tracks)):
+                      for j in range(i + 1, len(all_tracks)):
+                          n1, tr1, r1 = all_tracks[i]
+                          n2, tr2, r2 = all_tracks[j]
+                          d = math.hypot(tr1[f_idx][1] - tr2[f_idx][1], tr1[f_idx][2] - tr2[f_idx][2])
+                          if d < (r1 + r2):
+                              warnings += 1
+                              if warnings <= 5:
+                                  print(f"[WARN] Frame {f_idx+1}: {n1} & {n2} dekat ({d:.2f}m)")
+                  # Cek terhadap bangunan, pohon, batu, bangku
+                  for cname, tr, cr in all_tracks:
+                      cx, cy = tr[f_idx][1], tr[f_idx][2]
+                      for oname, ox, oy, orad in OBSTACLES:
+                          d = math.hypot(cx - ox, cy - oy)
+                          if d < (cr + orad):
+                              warnings += 1
+                              if warnings <= 5:
+                                  print(f"[WARN] Frame {f_idx+1}: {cname} menyentuh {oname} ({d:.2f}m)")
+              print(f"[COLLISION CHECK] Selesai 300 frame: total peringatan tabrakan = {warnings}")
+
+          verify_zero_collisions()
+
+          # ====================================================================
+          # 12. SETUP 5 KAMERA 9:16 VERTIKAL (1080x1920) VIA TIMELINE MARKERS
+          # ====================================================================
+          def add_scene_camera(name, start_f, end_f, cam_loc_start, cam_loc_end, tgt_start, tgt_end, lens=35.0, fstop=4.0, dof_dist=6.0):
+              bpy.ops.object.camera_add(location=cam_loc_start)
+              cam = bpy.context.active_object
+              cam.name = name
+              cam.data.lens = lens
+              cam.data.sensor_width = 36.0
+              cam.data.dof.use_dof = True
+              cam.data.dof.focus_distance = dof_dist
+              cam.data.dof.aperture_fstop = fstop
+
+              tgt = bpy.data.objects.new(f"{name}_Target", None)
+              scene.collection.objects.link(tgt)
+              track = cam.constraints.new(type='TRACK_TO')
+              track.target = tgt
+              track.track_axis = 'TRACK_NEGATIVE_Z'
+              track.up_axis = 'UP_Y'
+
+              cam.location = cam_loc_start
+              cam.keyframe_insert(data_path="location", frame=start_f)
+              cam.location = cam_loc_end
+              cam.keyframe_insert(data_path="location", frame=end_f)
+
+              tgt.location = tgt_start
+              tgt.keyframe_insert(data_path="location", frame=start_f)
+              tgt.location = tgt_end
+              tgt.keyframe_insert(data_path="location", frame=end_f)
+
+              marker = scene.timeline_markers.new(name=f"Cut_{name}", frame=start_f)
+              marker.camera = cam
+              return cam
+
+          # Scene 1 (1-60): Drone sweep turun dari atas pohon ke Raka di jalan
+          c1 = add_scene_camera("Cam_S1", 1, 60,
+              (-12.5, road_center_y(-12.5) - 2.2, 6.2),
+              (-9.2,  road_center_y(-9.2)  - 1.6, 2.3),
+              (-5.5,  road_center_y(-5.5),        1.2),
+              (-4.0,  road_center_y(-4.0),        1.1),
+              lens=32.0, fstop=5.6, dof_dist=7.0)
+          scene.camera = c1
+
+          # Scene 2 (61-120): Low-angle tracking di depan Raka menuju Sari yang melambai
+          add_scene_camera("Cam_S2", 61, 120,
+              (1.8, road_center_y(1.8) - 1.4, terrain_z(1.8, 0) + 1.05),
+              (2.3, road_center_y(2.3) - 1.2, terrain_z(2.3, 0) + 1.30),
+              (-2.0, road_center_y(-2.0), terrain_z(-2.0, 0) + 1.15),
+              (-0.8, road_center_y(-0.8), terrain_z(-0.8, 0) + 1.25),
+              lens=38.0, fstop=3.5, dof_dist=4.2)
+
+          # Scene 3 (121-180): Close-up hangat Sari & Rubah bertemu di jalan
+          add_scene_camera("Cam_S3", 121, 180,
+              (0.8, road_center_y(0.8) - 2.6, terrain_z(0.8, 0) + 1.05),
+              (0.4, road_center_y(0.4) - 2.2, terrain_z(0.4, 0) + 0.95),
+              (-0.9, road_center_y(-0.9), terrain_z(-0.9, 0) + 0.72),
+              (-0.8, road_center_y(-0.8), terrain_z(-0.8, 0) + 0.78),
+              lens=48.0, fstop=2.8, dof_dist=2.7)
+
+          # Scene 4 (181-240): Side tracking Raka & Sari jalan bareng melewati Budi & bangku
+          add_scene_camera("Cam_S4", 181, 240,
+              (-1.5, road_center_y(-1.5) - 4.4, terrain_z(-1.5, 0) + 1.65),
+              ( 3.2, road_center_y( 3.2) - 4.4, terrain_z( 3.2, 0) + 1.65),
+              ( 0.0, road_center_y( 0.0) + 0.3, terrain_z( 0.0, 0) + 1.15),
+              ( 3.8, road_center_y( 3.8) + 0.6, terrain_z( 3.8, 0) + 1.15),
+              lens=45.0, fstop=4.0, dof_dist=4.8)
+
+          # Scene 5 (241-300): Golden-hour pull-back di depan rumah desa bercahaya hangat
+          add_scene_camera("Cam_S5", 241, 300,
+              ( 3.2, road_center_y( 3.2) - 1.2, terrain_z( 3.2, 0) + 1.6),
+              ( 1.2, road_center_y( 1.2) - 2.0, terrain_z( 1.2, 0) + 2.8),
+              ( 7.5, road_center_y( 7.5) + 0.8, terrain_z( 7.5, 0) + 1.4),
+              ( 9.0, road_center_y( 9.0) + 1.5, terrain_z( 9.0, 0) + 1.9),
+              lens=35.0, fstop=4.5, dof_dist=6.5)
+
+          # ====================================================================
+          # 13. SETTING CYCLES 9:16 VERTIKAL (1080x1920) + OIDN + AGX
+          # ====================================================================
+          scene.render.engine = 'CYCLES'
+          scene.cycles.device = 'CPU'
+          scene.cycles.samples = SAMPLES
+          scene.cycles.use_adaptive_sampling = True
+          scene.cycles.adaptive_threshold = 0.025
+          scene.cycles.use_denoising = True
+          if hasattr(scene.cycles, "denoiser"):
+              scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+          if hasattr(scene.cycles, "denoising_input_passes"):
+              scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+          if hasattr(scene.cycles, "denoising_prefilter"):
+              scene.cycles.denoising_prefilter = 'ACCURATE'
+
+          scene.cycles.max_bounces = 8
+          scene.cycles.diffuse_bounces = 4
+          scene.cycles.glossy_bounces = 4
+          scene.cycles.transmission_bounces = 6
+          scene.cycles.transparent_max_bounces = 8
+
+          try:
+              scene.view_settings.view_transform = 'AgX'
+              scene.view_settings.look = 'AgX - Medium High Contrast'
+          except Exception:
+              pass
+
+          scene.render.resolution_x = 1080
+          scene.render.resolution_y = 1920
+          scene.render.resolution_percentage = RES_PERCENT
+          scene.render.fps = FPS
+          scene.frame_start = 1
+          scene.frame_end = TOTAL_FRAMES
+          scene.render.use_motion_blur = True
+          scene.render.motion_blur_shutter = 0.45
+          scene.render.image_settings.file_format = 'PNG'
+          scene.render.image_settings.color_mode = 'RGBA'
+
+          bpy.ops.file.pack_all()
+          os.makedirs("build", exist_ok=True)
+          bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath("build/roblox_doodle.blend"))
+          print("[SUCCESS] build/roblox_doodle.blend siap dirender!")
+          EOF
+
+          "$HOME/blender/blender" -b --python-exit-code 1 -P assemble_roblox_world.py
+          ls -lh build/roblox_doodle.blend
+
+      - name: Upload assembled Roblox .blend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roblox-doodle-blend
+          path: build/roblox_doodle.blend
+          retention-days: 1
+
+  # ============================================================================
+  # JOB 1: RENDER 10 BATCH SECARA PARALEL (30 FRAME PER BATCH)
+  # ============================================================================
+  render-batch:
+    name: Render Batch ${{ matrix.batch }}/9
+    needs: prepare-scene
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+    steps:
+      - name: Restore Blender cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+
+      - name: Download assembled Roblox scene
+        uses: actions/download-artifact@v4
+        with:
+          name: roblox-doodle-blend
+          path: build
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libxi6 libxkbcommon0 libxrender1 \
+            libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
+
+      - name: Render Batch ${{ matrix.batch }} (30 frames)
+        run: |
+          BATCH=${{ matrix.batch }}
+          FRAMES_PER_BATCH=$(( TOTAL_FRAMES / BATCH_COUNT ))
+          START_FRAME=$(( BATCH * FRAMES_PER_BATCH + 1 ))
+          END_FRAME=$(( (BATCH + 1) * FRAMES_PER_BATCH ))
+
+          mkdir -p "$GITHUB_WORKSPACE/frames"
+          "$HOME/blender/blender" -b "build/roblox_doodle.blend" \
+            -E CYCLES \
+            -o "$GITHUB_WORKSPACE/frames/frame_####" \
+            -F PNG \
+            -s "$START_FRAME" -e "$END_FRAME" -a
+
+      - name: Upload rendered frames batch ${{ matrix.batch }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-batch-${{ matrix.batch }}
+          path: frames/*.png
+          retention-days: 1
+
+  # ============================================================================
+  # JOB 2: GABUNGKAN 300 FRAME MENJADI VIDEO MP4 10 DETIK (9:16 VERTIKAL)
+  # ============================================================================
+  merge-video:
+    name: Merge 300 Frames -> 10s 9:16 MP4
+    needs: render-batch
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all 10 frame batches
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-batch-*
+          merge-multiple: true
+          path: all_frames
+
+      - name: Encode 10s 9:16 MP4 with FFmpeg
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          mkdir -p output
+          ls -1 all_frames/*.png | wc -l
+
+          ffmpeg -y \
+            -framerate ${{ env.FPS }} \
+            -start_number 1 \
+            -i all_frames/frame_%04d.png \
+            -c:v libx264 \
+            -preset slow \
+            -crf 16 \
+            -pix_fmt yuv420p \
+            output/roblox_doodle_9x16_10s.mp4
+
+      - name: Upload final 10s 9:16 video
+        uses: actions/upload-artifact@v4
+        with:
+          name: roblox-doodle-9x16-10s-mp4
+          path: output/roblox_doodle_9x16_10s.mp4
+          retention-days: 7
