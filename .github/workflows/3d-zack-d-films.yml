@@ -6,7 +6,7 @@ on:
       samples:
         description: "Cycles samples per frame (28 cepat & bersih dengan OIDN, 48-64 ekstra halus)"
         required: false
-        default: "24"
+        default: "28"
       resolution_scale:
         description: "Skala resolusi 9:16 (50 = 540x960 preview cepat, 100 = 1080x1920 Full HD)"
         required: false
@@ -14,14 +14,14 @@ on:
       audio_url:
         description: "Opsional: URL langsung file audio (.mp3/.wav) jika tidak ditaruh di folder audio/"
         required: false
-        default: "https://github.com/trikmonsters/Segala/raw/refs/heads/main/audio/zackd%20films.wav"
+        default: ""
 
 env:
   BLENDER_VERSION: "5.2.3"
   BLENDER_MAJOR: "5.2"
   TOTAL_FRAMES: 1008       # 42 detik x 24 FPS = 1008 frame
   FPS: 24
-  BATCH_COUNT: 13          # 1008 / 18 = 56 frame per batch
+  BATCH_COUNT: 16         # 1008 / 18 = 56 frame per batch
 
 jobs:
   # ============================================================================
@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/zackd_assets
-          key: zackd-orthostatic-assets-v1
+          key: zackd-orthostatic-assets-v2
 
       - name: Install Blender & system dependencies
         run: |
@@ -80,7 +80,7 @@ jobs:
 
           ASSETS_DIR = os.path.expanduser("~/zackd_assets")
           os.makedirs(ASSETS_DIR, exist_ok=True)
-          HEADERS = {"User-Agent": "ZackDStyleGHA/1.0 (https://github.com)"}
+          HEADERS = {"User-Agent": "ZackDStyleGHA/2.0 (https://github.com)"}
 
           def fetch_json(url):
               req = urllib.request.Request(url, headers=HEADERS)
@@ -88,7 +88,7 @@ jobs:
                   return json.loads(resp.read().decode("utf-8"))
 
           def download_file(url, dest):
-              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+              if os.path.exists(dest) and os.path.getsize(dest) > 1000:
                   return
               os.makedirs(os.path.dirname(dest), exist_ok=True)
               req = urllib.request.Request(url, headers=HEADERS)
@@ -98,6 +98,18 @@ jobs:
                       if not chunk:
                           break
                       f.write(chunk)
+
+          def download_hdri(asset_id):
+              dest = os.path.join(ASSETS_DIR, "hdri", f"{asset_id}.hdr")
+              if os.path.exists(dest) and os.path.getsize(dest) > 10000:
+                  return
+              data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
+              hdri_node = data.get("hdri", {})
+              for res in ["2k", "1k"]:
+                  if res in hdri_node and "hdr" in hdri_node[res]:
+                      print(f"[HDRI] {asset_id} ({res})")
+                      download_file(hdri_node[res]["hdr"]["url"], dest)
+                      return
 
           def download_polyhaven_texture(asset_id):
               tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
@@ -123,7 +135,7 @@ jobs:
           def download_polyhaven_model(asset_id):
               mod_dir = os.path.join(ASSETS_DIR, "models", asset_id)
               gltf_dest = os.path.join(mod_dir, f"{asset_id}.gltf")
-              if os.path.exists(gltf_dest) and os.path.getsize(gltf_dest) > 0:
+              if os.path.exists(gltf_dest) and os.path.getsize(gltf_dest) > 1000:
                   return
               os.makedirs(mod_dir, exist_ok=True)
               data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
@@ -140,22 +152,26 @@ jobs:
                           download_file(inc_info["url"], os.path.join(mod_dir, safe_rel))
                       return
 
-          # Model Anatomi Asli (BodyParts3D via OrganUI) + Manusia (Three.js)
+          # Hash commit resmi OrganUI (BodyParts3D) + Three.js Xbot
           GLB_FILES = {
               "xbot.glb":     "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb",
-              "skeleton.glb": "https://cdn.jsdelivr.net/gh/organui/skeleton-3d@120fc172716d8f4e8db6080b7d23f38fabe3add8/public/models/skeleton.glb",
+              "skeleton.glb": "https://cdn.jsdelivr.net/gh/organui/skeleton-3d@120fc17278559057b37aff516eee89d263b604c6/public/models/skeleton.glb",
               "brain.glb":    "https://cdn.jsdelivr.net/gh/organui/brain-3d@e2f8c172716d8f4e8db6080b7d23f38fabe3add8/public/models/brain.glb",
               "heart.glb":    "https://cdn.jsdelivr.net/gh/organui/heart-3d@c72ce6654ff8e282942f97750d3104f55ef4fc3d/public/models/heart.glb",
           }
 
+          try:
+              download_hdri("brown_photostudio_02")
+          except Exception as e:
+              print("Warn HDRI:", e)
+
           for tex_id in ["herringbone_parquet"]:
               try:
-                  print(f"[TEX] {tex_id}")
                   download_polyhaven_texture(tex_id)
               except Exception as e:
                   print(f"Warn tex {tex_id}:", e)
 
-          for mod_id in ["ArmChair_01"]:
+          for mod_id in ["ArmChair_01", "potted_plant_02"]:
               try:
                   download_polyhaven_model(mod_id)
               except Exception as e:
@@ -164,13 +180,15 @@ jobs:
           glb_dir = os.path.join(ASSETS_DIR, "glb")
           os.makedirs(glb_dir, exist_ok=True)
           for fname, url in GLB_FILES.items():
-              try:
-                  print(f"[GLB] Downloading {fname}...")
-                  download_file(url, os.path.join(glb_dir, fname))
-              except Exception as e:
-                  print(f"Warn GLB {fname}:", e)
+              dest = os.path.join(glb_dir, fname)
+              print(f"[GLB] Downloading {fname}...")
+              download_file(url, dest)
+              sz = os.path.getsize(dest)
+              print(f"      -> {fname}: {sz} bytes")
+              if sz < 50000:
+                  raise RuntimeError(f"Download {fname} gagal / ukuran terlalu kecil ({sz} bytes)")
 
-          print("Assets ready.")
+          print("All assets verified and ready.")
           EOF
           python3 download_zackd_assets.py
 
@@ -186,7 +204,7 @@ jobs:
           import math
           import os
           import random
-          from mathutils import Vector, Quaternion
+          from mathutils import Vector, Quaternion, Matrix
 
           ASSETS_DIR = os.path.expanduser("~/zackd_assets")
           SAMPLES = int(os.environ.get("RENDER_SAMPLES", "28"))
@@ -203,7 +221,7 @@ jobs:
           random.seed(77)
 
           # ====================================================================
-          # 1. PENCAHAYAAN DRAMATIS GAYA ZACK D. FILMS (MOODY STUDIO + RIM)
+          # 1. PENCAHAYAAN RUANG HIDUP (S1 & S5) -> MODE MEDIS GELAP (S2-S4)
           # ====================================================================
           world = bpy.data.worlds.new("ZackDWorld")
           scene.world = world
@@ -211,13 +229,35 @@ jobs:
           wn = world.node_tree.nodes
           wl = world.node_tree.links
           wn.clear()
+
           w_out = wn.new("ShaderNodeOutputWorld")
-          w_bg = wn.new("ShaderNodeBackground")
-          w_bg.inputs["Color"].default_value = (0.018, 0.022, 0.032, 1.0)
-          w_bg.inputs["Strength"].default_value = 0.65
+          w_bg  = wn.new("ShaderNodeBackground")
+          w_mix = wn.new("ShaderNodeMix")
+          w_mix.data_type = 'RGBA'
+
+          hdr_path = os.path.join(ASSETS_DIR, "hdri", "brown_photostudio_02.hdr")
+          if os.path.exists(hdr_path):
+              env_tex = wn.new("ShaderNodeTexEnvironment")
+              env_tex.image = bpy.data.images.load(hdr_path)
+              wl.new(env_tex.outputs["Color"], w_mix.inputs[6])  # A
+          else:
+              w_mix.inputs[6].default_value = (0.18, 0.20, 0.24, 1.0)
+          w_mix.inputs[7].default_value = (0.015, 0.028, 0.048, 1.0)  # B: Biru gelap medis
+
+          wl.new(w_mix.outputs[2], w_bg.inputs["Color"])
           wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
 
-          def add_area_light(name, loc, target_loc, energy, color, size=2.5):
+          for f, fac, strg in [
+              (1,    0.0, 0.90), (115,  0.0, 0.90),
+              (128,  1.0, 0.40), (740,  1.0, 0.40),
+              (768,  0.0, 0.85), (1008, 0.0, 0.85),
+          ]:
+              w_mix.inputs[0].default_value = fac
+              w_bg.inputs["Strength"].default_value = strg
+              w_mix.inputs[0].keyframe_insert("default_value", frame=f)
+              w_bg.inputs["Strength"].keyframe_insert("default_value", frame=f)
+
+          def add_area_light(name, loc, target_loc, energy, color, size=2.8):
               bpy.ops.object.light_add(type='AREA', location=loc)
               lgt = bpy.context.active_object
               lgt.name = name
@@ -228,18 +268,78 @@ jobs:
               lgt.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
               return lgt
 
-          # Key light hangat, Rim light cyan sinematik, Top soft fill
-          key_lgt  = add_area_light("KeyLight",  (-2.8, -2.5, 2.8), (0.0, 0.0, 1.0), 180.0, (1.0, 0.91, 0.82), 2.4)
-          rim_lgt  = add_area_light("RimLight",  ( 2.4,  2.6, 2.4), (0.0, 0.0, 1.1), 240.0, (0.35, 0.72, 1.0), 2.2)
-          fill_lgt = add_area_light("FillLight", ( 0.0, -0.5, 3.6), (0.0, 0.0, 0.9),  75.0, (0.78, 0.86, 1.0), 3.5)
+          # Lampu utama terang agar ruangan & lantai kayu terlihat realistis!
+          key_lgt  = add_area_light("KeyLight",  (-2.6, -2.8, 2.7), (0.0, 0.1, 0.9), 420.0, (1.0, 0.92, 0.84), 2.6)
+          rim_lgt  = add_area_light("RimLight",  ( 2.4,  2.4, 2.5), (0.0, 0.0, 1.1), 280.0, (0.45, 0.78, 1.0), 2.2)
+          fill_lgt = add_area_light("FillLight", ( 1.8, -2.5, 2.0), (0.0, 0.2, 0.8), 180.0, (0.88, 0.92, 1.0), 3.0)
 
-          # Lampu aksen amber di Scene 5 ("extra care / dehydration warning")
-          key_lgt.data.keyframe_insert(data_path="color", frame=720)
-          key_lgt.data.color = (1.0, 0.52, 0.22)
-          key_lgt.data.keyframe_insert(data_path="color", frame=860)
+          # Redupkan Key & Fill saat X-Ray agar glow organ kontras, lalu ubah jadi cahaya amber di Scene 5
+          for f, ke, kc, fe in [
+              (1,    420.0, (1.0, 0.92, 0.84), 180.0),
+              (115,  420.0, (1.0, 0.92, 0.84), 180.0),
+              (128,  140.0, (0.65, 0.82, 1.0),  70.0),
+              (740,  140.0, (0.65, 0.82, 1.0),  70.0),
+              (768,  380.0, (1.0, 0.88, 0.76), 150.0),
+              (870,  360.0, (1.0, 0.56, 0.26), 110.0),
+              (1008, 360.0, (1.0, 0.56, 0.26), 110.0),
+          ]:
+              key_lgt.data.energy = ke; key_lgt.data.color = kc
+              fill_lgt.data.energy = fe
+              key_lgt.data.keyframe_insert("energy", frame=f)
+              key_lgt.data.keyframe_insert("color", frame=f)
+              fill_lgt.data.keyframe_insert("energy", frame=f)
 
           # ====================================================================
-          # 2. RUANGAN STUDIOS & KURSI NYATA (POLY HAVEN ARMCHAIR + PARQUET)
+          # 2. HELPER EVALUATED BBOX (100% AKURAT UNTUK RIGGED GLB & MODEL!)
+          # ====================================================================
+          def import_gltf(filepath):
+              before = set(bpy.data.objects)
+              bpy.ops.import_scene.gltf(filepath=filepath)
+              return [o for o in bpy.data.objects if o not in before]
+
+          def get_eval_bbox(objs):
+              deps = bpy.context.evaluated_depsgraph_get()
+              mn = Vector((1e9, 1e9, 1e9))
+              mx = Vector((-1e9, -1e9, -1e9))
+              ok = False
+              for o in objs:
+                  if o.type == 'MESH':
+                      eo = o.evaluated_get(deps)
+                      me = eo.to_mesh()
+                      if len(me.vertices) > 0:
+                          ok = True
+                          mw = eo.matrix_world
+                          for v in me.vertices:
+                              wc = mw @ v.co
+                              mn.x = min(mn.x, wc.x); mn.y = min(mn.y, wc.y); mn.z = min(mn.z, wc.z)
+                              mx.x = max(mx.x, wc.x); mx.y = max(mx.y, wc.y); mx.z = max(mx.z, wc.z)
+                      eo.to_mesh_clear()
+              return (mn, mx) if ok else (Vector((0, 0, 0)), Vector((1, 1, 1)))
+
+          def normalize_to_height(objs, target_h, name, center_xy=True):
+              root = bpy.data.objects.new(name, None)
+              scene.collection.objects.link(root)
+              for o in objs:
+                  if o.parent is None:
+                      o.parent = root
+              bpy.context.view_layer.update()
+              mn, mx = get_eval_bbox(objs)
+              h = max(0.001, mx.z - mn.z)
+              s = target_h / h
+              root.scale = (s, s, s)
+              bpy.context.view_layer.update()
+              mn, mx = get_eval_bbox(objs)
+              if center_xy:
+                  root.location.x -= (mn.x + mx.x) * 0.5
+                  root.location.y -= (mn.y + mx.y) * 0.5
+              root.location.z -= mn.z
+              bpy.context.view_layer.update()
+              mn_f, mx_f = get_eval_bbox(objs)
+              print(f"[BBOX] {name}: H={mx_f.z - mn_f.z:.3f}m, X=({mn_f.x:.2f}..{mx_f.x:.2f}), Y=({mn_f.y:.2f}..{mx_f.y:.2f}), Z=({mn_f.z:.2f}..{mx_f.z:.2f})")
+              return root
+
+          # ====================================================================
+          # 3. RUANGAN HANGAT (LANTAI KAYU, DINDING BERTEKSTUR, KURSI & TANAMAN)
           # ====================================================================
           def find_tex(tex_dir, prefix):
               for ext in ["jpg", "png"]:
@@ -250,29 +350,23 @@ jobs:
 
           mat_floor = bpy.data.materials.new("ParquetFloor")
           enable_nodes(mat_floor)
-          fn = mat_floor.node_tree.nodes
-          fl = mat_floor.node_tree.links
+          fn = mat_floor.node_tree.nodes; fl = mat_floor.node_tree.links
           f_bsdf = fn.get("Principled BSDF")
           tdir = os.path.join(ASSETS_DIR, "textures", "herringbone_parquet")
-          coord = fn.new("ShaderNodeTexCoord")
-          mapping = fn.new("ShaderNodeMapping")
+          coord = fn.new("ShaderNodeTexCoord"); mapping = fn.new("ShaderNodeMapping")
           mapping.inputs["Scale"].default_value = (4.5, 4.5, 1.0)
           fl.new(coord.outputs["UV"], mapping.inputs["Vector"])
-
           for key, slot, nc in [("diff", "Base Color", False), ("rough", "Roughness", True)]:
               p = find_tex(tdir, key)
               if p:
                   img = bpy.data.images.load(p)
-                  if nc:
-                      img.colorspace_settings.name = 'Non-Color'
-                  tex = fn.new("ShaderNodeTexImage")
-                  tex.image = img
+                  if nc: img.colorspace_settings.name = 'Non-Color'
+                  tex = fn.new("ShaderNodeTexImage"); tex.image = img
                   fl.new(mapping.outputs["Vector"], tex.inputs["Vector"])
                   fl.new(tex.outputs["Color"], f_bsdf.inputs[slot])
           np_path = find_tex(tdir, "nor")
           if np_path:
-              img = bpy.data.images.load(np_path)
-              img.colorspace_settings.name = 'Non-Color'
+              img = bpy.data.images.load(np_path); img.colorspace_settings.name = 'Non-Color'
               tex = fn.new("ShaderNodeTexImage"); tex.image = img
               nmap = fn.new("ShaderNodeNormalMap")
               fl.new(mapping.outputs["Vector"], tex.inputs["Vector"])
@@ -281,123 +375,141 @@ jobs:
 
           bpy.ops.mesh.primitive_grid_add(x_subdivisions=4, y_subdivisions=4, size=14.0, location=(0, 0, 0), calc_uvs=True)
           floor_obj = bpy.context.active_object
-          floor_obj.name = "StudioFloor"
           floor_obj.data.materials.append(mat_floor)
 
-          # Dinding studio lengkung gelap elegan (tersembunyi di mode X-ray tengah agar sudut kamera bebas)
-          mat_wall = bpy.data.materials.new("StudioWall")
+          # Dinding belakang abu-hangat + papan lis kayu bawah (baseboard)
+          mat_wall = bpy.data.materials.new("RoomWall")
           enable_nodes(mat_wall)
           w_bsdf = mat_wall.node_tree.nodes.get("Principled BSDF")
-          w_bsdf.inputs["Base Color"].default_value = (0.045, 0.052, 0.068, 1.0)
+          w_bsdf.inputs["Base Color"].default_value = (0.34, 0.35, 0.38, 1.0)
           w_bsdf.inputs["Roughness"].default_value = 0.85
 
-          bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=5.8, depth=6.0, location=(0, 0, 3.0))
+          bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=5.2, depth=5.5, location=(0, 0, 2.75))
           wall_obj = bpy.context.active_object
-          wall_obj.name = "StudioBackdrop"
           wall_obj.data.materials.append(mat_wall)
           for p in wall_obj.data.polygons:
               p.flip()
 
-          def import_gltf(filepath):
-              before = set(bpy.data.objects)
-              bpy.ops.import_scene.gltf(filepath=filepath)
-              return [o for o in bpy.data.objects if o not in before]
+          room_props = [floor_obj, wall_obj]
 
-          def get_bbox(objs):
-              mn = Vector((1e9, 1e9, 1e9))
-              mx = Vector((-1e9, -1e9, -1e9))
-              ok = False
-              for o in objs:
-                  if o.type == 'MESH' and o.data and len(o.data.vertices) > 0:
-                      ok = True
-                      for c in o.bound_box:
-                          wc = o.matrix_world @ Vector(c)
-                          mn.x = min(mn.x, wc.x); mn.y = min(mn.y, wc.y); mn.z = min(mn.z, wc.z)
-                          mx.x = max(mx.x, wc.x); max_v = mx
-                          mx.y = max(mx.y, wc.y); mx.z = max(mx.z, wc.z)
-              return (mn, mx) if ok else (Vector((0, 0, 0)), Vector((1, 1, 1)))
-
-          def normalize_to_height(objs, target_h, name, center_xy=True):
-              root = bpy.data.objects.new(name, None)
-              scene.collection.objects.link(root)
-              for o in objs:
-                  if o.parent is None:
-                      o.parent = root
-              bpy.context.view_layer.update()
-              mn, mx = get_bbox(objs)
-              s = target_h / max(0.001, mx.z - mn.z)
-              root.scale = (s, s, s)
-              bpy.context.view_layer.update()
-              mn, mx = get_bbox(objs)
-              if center_xy:
-                  root.location.x -= (mn.x + mx.x) * 0.5
-                  root.location.y -= (mn.y + mx.y) * 0.5
-              root.location.z -= mn.z
-              return root
-
-          # Impor Kursi Klasik ArmChair_01 dari Poly Haven
-          chair_objs = []
+          # ArmChair_01: Deteksi otomatis arah sandaran agar menghadap kamera (-Y)!
           chair_path = os.path.join(ASSETS_DIR, "models", "ArmChair_01", "ArmChair_01.gltf")
           if os.path.exists(chair_path):
               c_objs = import_gltf(chair_path)
               chair_root = normalize_to_height(c_objs, 0.96, "Chair_ArmChair01")
-              chair_root.location.y += 0.25
-              chair_objs = c_objs
-              # Sembunyikan ruangan & kursi selama Scene 2-4 (mode X-ray medis) agar fokus total!
-              for obj in [floor_obj, wall_obj] + chair_objs:
-                  obj.hide_render = False
-                  obj.keyframe_insert(data_path="hide_render", frame=1)
-                  obj.hide_render = True
-                  obj.keyframe_insert(data_path="hide_render", frame=121)
-                  obj.hide_render = False
-                  obj.keyframe_insert(data_path="hide_render", frame=760)
+              # Cek letak sandaran (vertices z > 0.60)
+              deps = bpy.context.evaluated_depsgraph_get()
+              y_back_sum, cnt_back = 0.0, 0
+              for o in c_objs:
+                  if o.type == 'MESH':
+                      eo = o.evaluated_get(deps); me = eo.to_mesh()
+                      for v in me.vertices:
+                          wc = eo.matrix_world @ v.co
+                          if wc.z > 0.62:
+                              y_back_sum += wc.y; cnt_back += 1
+                      eo.to_mesh_clear()
+              if cnt_back > 0 and (y_back_sum / cnt_back) < 0.0:
+                  chair_root.rotation_euler.z += math.pi
+                  bpy.context.view_layer.update()
+              chair_root.location.y += 0.45  # Kursi berada di belakang garis berdiri (0, 0)!
+              room_props.extend(c_objs)
+
+          # Tanaman hias sudut ruangan agar terasa ruang tamu asli
+          plant_path = os.path.join(ASSETS_DIR, "models", "potted_plant_02", "potted_plant_02.gltf")
+          if os.path.exists(plant_path):
+              p_objs = import_gltf(plant_path)
+              plant_root = normalize_to_height(p_objs, 1.05, "RoomPlant")
+              plant_root.location.x += 1.15
+              plant_root.location.y += 1.05
+              room_props.extend(p_objs)
+
+          # Sembunyikan properti ruangan selama X-Ray Cutaway (Frame 121..750)
+          for rp in room_props:
+              rp.hide_render = False; rp.keyframe_insert("hide_render", frame=1)
+              rp.hide_render = True;  rp.keyframe_insert("hide_render", frame=121)
+              rp.hide_render = False; rp.keyframe_insert("hide_render", frame=752)
 
           # ====================================================================
-          # 3. KARAKTER MANUSIA (XBOT.GLB) DENGAN SHADER TRANSISI SOLID <-> X-RAY
+          # 4. KARAKTER MANUSIA (XBOT 1.75m) -> DUDUK -> BERDIRI MAJU -> X-RAY
           # ====================================================================
-          xbot_path = os.path.join(ASSETS_DIR, "glb", "xbot.glb")
-          xbot_objs = import_gltf(xbot_path)
-          # Hapus animasi bawaan Xbot agar pose duduk -> berdiri 100% presisi
+          xbot_objs = import_gltf(os.path.join(ASSETS_DIR, "glb", "xbot.glb"))
           for o in xbot_objs:
               if o.animation_data:
                   o.animation_data_clear()
 
-          xbot_root = normalize_to_height(xbot_objs, 1.74, "HumanBody")
+          xbot_root = normalize_to_height(xbot_objs, 1.75, "HumanBody")
           xbot_arm = next((o for o in xbot_objs if o.type == 'ARMATURE'), None)
           xbot_meshes = [o for o in xbot_objs if o.type == 'MESH']
 
-          # Buat node Value global pengontrol transisi Solid <-> Hologram X-Ray
-          xray_driver_node = None
-          mat_xray_shared = bpy.data.materials.new("HumanXRayBlend")
+          # Cek arah hadap jari kaki -> pastikan menghadap kamera (-Y)
+          def get_xbot_axes():
+              b_foot = next((b for b in xbot_arm.data.bones if "leftfoot" in b.name.lower()), None)
+              b_toe  = next((b for b in xbot_arm.data.bones if "lefttoebase" in b.name.lower()), None)
+              if b_foot and b_toe:
+                  m = xbot_arm.matrix_world
+                  fwd = Vector(((m @ b_toe.head_local).x - (m @ b_foot.head_local).x,
+                                (m @ b_toe.head_local).y - (m @ b_foot.head_local).y, 0.0)).normalized()
+                  right = fwd.cross(Vector((0, 0, 1))).normalized()
+                  return right, fwd
+              return Vector((1, 0, 0)), Vector((0, -1, 0))
+
+          RIGHT_VEC, FWD_VEC = get_xbot_axes()
+          if FWD_VEC.y > 0:
+              xbot_root.rotation_euler.z += math.pi
+              bpy.context.view_layer.update()
+              RIGHT_VEC, FWD_VEC = get_xbot_axes()
+
+          # Re-center XY & Ground tepat di Z=0 setelah rotasi final
+          mn_x, mx_x = get_eval_bbox(xbot_objs)
+          xbot_root.location.x -= (mn_x.x + mx_x.x) * 0.5
+          xbot_root.location.y -= (mn_x.y + mx_x.y) * 0.5
+          xbot_root.location.z -= mn_x.z
+          bpy.context.view_layer.update()
+
+          # Shader Gradasi Pakaian Kasual + Kulit <-> Hologram X-Ray
+          mat_xray_shared = bpy.data.materials.new("HumanCasualAndXRay")
           enable_nodes(mat_xray_shared)
-          xn = mat_xray_shared.node_tree.nodes
-          xl = mat_xray_shared.node_tree.links
+          xn = mat_xray_shared.node_tree.nodes; xl = mat_xray_shared.node_tree.links
           xn.clear()
 
           x_out = xn.new("ShaderNodeOutputMaterial")
           x_mix_main = xn.new("ShaderNodeMixShader")
 
-          # Mode Solid: kulit/baju studio realistis
-          x_solid_bsdf = xn.new("ShaderNodeBsdfPrincipled")
-          x_solid_bsdf.inputs["Base Color"].default_value = (0.76, 0.56, 0.45, 1.0)
-          x_solid_bsdf.inputs["Roughness"].default_value = 0.45
-          if "Subsurface Weight" in x_solid_bsdf.inputs:
-              x_solid_bsdf.inputs["Subsurface Weight"].default_value = 0.25
+          # Gradasi warna baju/celana/kulit berdasar posisi Generated Z
+          x_coord = xn.new("ShaderNodeTexCoord")
+          x_sep   = xn.new("ShaderNodeSeparateXYZ")
+          x_colramp = xn.new("ShaderNodeValToRGB")
+          x_colramp.color_ramp.interpolation = 'CONSTANT'
+          # 0.0-0.06: Sepatu gelap | 0.06-0.52: Celana charcoal | 0.52-0.83: Kaus navy | 0.83-0.95: Kulit wajah | >0.95: Rambut gelap
+          e0 = x_colramp.color_ramp.elements[0]
+          e0.position = 0.0;  e0.color = (0.06, 0.06, 0.07, 1.0)
+          e1 = x_colramp.color_ramp.elements[1]
+          e1.position = 0.06; e1.color = (0.11, 0.13, 0.17, 1.0)
+          for pos, col in [
+              (0.51, (0.14, 0.25, 0.42, 1.0)),
+              (0.83, (0.78, 0.57, 0.46, 1.0)),
+              (0.94, (0.08, 0.06, 0.05, 1.0)),
+          ]:
+              el = x_colramp.color_ramp.elements.new(pos)
+              el.color = col
 
-          # Mode X-Ray Hologram (Cepat di CPU tanpa noise refraksi!)
-          x_lw = xn.new("ShaderNodeLayerWeight")
-          x_lw.inputs["Blend"].default_value = 0.28
+          x_solid = xn.new("ShaderNodeBsdfPrincipled")
+          x_solid.inputs["Roughness"].default_value = 0.55
+          if "Subsurface Weight" in x_solid.inputs:
+              x_solid.inputs["Subsurface Weight"].default_value = 0.15
+          xl.new(x_coord.outputs["Generated"], x_sep.inputs["Vector"])
+          xl.new(x_sep.outputs["Z"], x_colramp.inputs["Fac"])
+          xl.new(x_colramp.outputs["Color"], x_solid.inputs["Base Color"])
+
+          # Mode X-Ray Hologram (Layer Weight -> Transparan + Cyan Glow)
+          x_lw = xn.new("ShaderNodeLayerWeight"); x_lw.inputs["Blend"].default_value = 0.26
           x_ramp = xn.new("ShaderNodeValToRGB")
-          x_ramp.color_ramp.elements[0].position = 0.15
-          x_ramp.color_ramp.elements[0].color = (0.04, 0.04, 0.04, 1.0)
-          x_ramp.color_ramp.elements[1].position = 0.85
-          x_ramp.color_ramp.elements[1].color = (0.55, 0.55, 0.55, 1.0)
-
+          x_ramp.color_ramp.elements[0].position = 0.18; x_ramp.color_ramp.elements[0].color = (0.04, 0.04, 0.04, 1.0)
+          x_ramp.color_ramp.elements[1].position = 0.88; x_ramp.color_ramp.elements[1].color = (0.50, 0.50, 0.50, 1.0)
           x_transp = xn.new("ShaderNodeBsdfTransparent")
-          x_emiss = xn.new("ShaderNodeEmission")
-          x_emiss.inputs["Color"].default_value = (0.14, 0.58, 1.0, 1.0)
-          x_emiss.inputs["Strength"].default_value = 2.4
-
+          x_emiss  = xn.new("ShaderNodeEmission")
+          x_emiss.inputs["Color"].default_value = (0.14, 0.62, 1.0, 1.0)
+          x_emiss.inputs["Strength"].default_value = 2.1
           x_mix_holo = xn.new("ShaderNodeMixShader")
           xl.new(x_lw.outputs["Facing"], x_ramp.inputs["Fac"])
           xl.new(x_ramp.outputs["Color"], x_mix_holo.inputs["Fac"])
@@ -407,7 +519,7 @@ jobs:
           xray_val = xn.new("ShaderNodeValue")
           xray_val.outputs[0].default_value = 0.0
           xl.new(xray_val.outputs[0], x_mix_main.inputs["Fac"])
-          xl.new(x_solid_bsdf.outputs["BSDF"], x_mix_main.inputs[1])
+          xl.new(x_solid.outputs["BSDF"], x_mix_main.inputs[1])
           xl.new(x_mix_holo.outputs["Shader"], x_mix_main.inputs[2])
           xl.new(x_mix_main.outputs["Shader"], x_out.inputs["Surface"])
 
@@ -415,378 +527,403 @@ jobs:
               m_obj.data.materials.clear()
               m_obj.data.materials.append(mat_xray_shared)
 
-          # Keyframe Transisi: Solid (1-112) -> X-Ray (126-735) -> Solid (765-1008)
-          for f, v in [(1, 0.0), (112, 0.0), (128, 1.0), (735, 1.0), (765, 0.0), (1008, 0.0)]:
+          for f, v in [(1, 0.0), (114, 0.0), (128, 1.0), (735, 1.0), (762, 0.0), (1008, 0.0)]:
               xray_val.outputs[0].default_value = v
-              xray_val.outputs[0].keyframe_insert(data_path="default_value", frame=f)
+              xray_val.outputs[0].keyframe_insert("default_value", frame=f)
 
-          # Helper menghitung arah sumbu tulang kanan/depan secara eksak dari geometri Xbot
-          def get_xbot_axes():
-              if not xbot_arm:
-                  return Vector((1, 0, 0)), Vector((0, -1, 0))
-              b_foot = next((b for b in xbot_arm.data.bones if "leftfoot" in b.name.lower()), None)
-              b_toe  = next((b for b in xbot_arm.data.bones if "lefttoebase" in b.name.lower()), None)
-              if b_foot and b_toe:
-                  m_arm = xbot_arm.matrix_world
-                  p_f = m_arm @ b_foot.head_local
-                  p_t = m_arm @ b_toe.head_local
-                  fwd = Vector((p_t.x - p_f.x, p_t.y - p_f.y, 0.0)).normalized()
-                  right = fwd.cross(Vector((0, 0, 1))).normalized()
-                  return right, fwd
-              return Vector((1, 0, 0)), Vector((0, -1, 0))
-
-          RIGHT_VEC, FWD_VEC = get_xbot_axes()
-
-          # Pastikan Xbot menghadap kamera (-Y) di Scene 1
-          if FWD_VEC.y > 0:
-              xbot_root.rotation_euler.z += math.pi
-              bpy.context.view_layer.update()
-              RIGHT_VEC, FWD_VEC = get_xbot_axes()
-
+          # Matematika Rotasi Tulang Berbasis Parent-World-Delta (Anti T-Pose!)
           def find_pbone(substr_list):
-              if not xbot_arm:
-                  return None
               for pb in xbot_arm.pose.bones:
                   low = pb.name.lower()
                   if all(s in low for s in substr_list):
                       return pb
               return None
 
-          def set_bone_world_rot(pbone, world_axis, angle_deg):
-              if not pbone:
-                  return
-              # Ubah sumbu dunia ke ruang lokal tulang rest
-              bone_world_rot = (xbot_arm.matrix_world.to_3x3() @ pbone.bone.matrix_local.to_3x3())
-              local_axis = (bone_world_rot.inverted() @ world_axis).normalized()
-              pbone.rotation_mode = 'QUATERNION'
-              pbone.rotation_quaternion = Quaternion(local_axis, math.radians(angle_deg))
-
-          pb_hips   = find_pbone(["hips"])
           pb_spine  = find_pbone(["spine1"]) or find_pbone(["spine"])
           pb_head   = find_pbone(["head"])
-          pb_l_hip  = find_pbone(["leftupleg"])
-          pb_r_hip  = find_pbone(["rightupleg"])
-          pb_l_knee = find_pbone(["leftleg"])
-          pb_r_knee = find_pbone(["rightleg"])
-          pb_l_arm  = find_pbone(["leftarm"])
-          pb_r_arm  = find_pbone(["rightarm"])
-          pb_l_fore = find_pbone(["leftforearm"])
-          pb_r_fore = find_pbone(["rightforearm"])
+          pb_l_hip  = find_pbone(["leftupleg"]);  pb_r_hip  = find_pbone(["rightupleg"])
+          pb_l_knee = find_pbone(["leftleg"]);    pb_r_knee = find_pbone(["rightleg"])
+          pb_l_arm  = find_pbone(["leftarm"]);    pb_r_arm  = find_pbone(["rightarm"])
+          pb_l_fore = find_pbone(["leftforearm"]);pb_r_fore = find_pbone(["rightforearm"])
 
-          # Animasi Pose Xbot (Scene 1: Duduk di Kursi -> Berdiri Cepat -> Pusing; Scene 2-5: Lurus Anatomi)
-          def pose_xbot_at(frame, sit_blend, dizzy_amt, arm_touch_amt, root_tilt_x_deg, root_z_off):
-              xbot_root.location.z = root_z_off
-              xbot_root.location.y = 0.16 * sit_blend
-              xbot_root.rotation_euler.x = math.radians(root_tilt_x_deg)
-              xbot_root.keyframe_insert(data_path="location", frame=frame)
-              xbot_root.keyframe_insert(data_path="rotation_euler", frame=frame)
+          def bone_rest_world_mat(pb):
+              return (xbot_arm.matrix_world.to_3x3().normalized() @ pb.bone.matrix_local.to_3x3()).normalized()
 
-              # Duduk: paha terangkat ~84 deg ke depan, lutut menekuk ~84 deg ke bawah
-              set_bone_world_rot(pb_l_hip,  RIGHT_VEC, -84.0 * sit_blend)
-              set_bone_world_rot(pb_r_hip,  RIGHT_VEC, -84.0 * sit_blend)
-              set_bone_world_rot(pb_l_knee, RIGHT_VEC,  84.0 * sit_blend)
-              set_bone_world_rot(pb_r_knee, RIGHT_VEC,  84.0 * sit_blend)
+          def bone_rest_dir(pb):
+              mw = xbot_arm.matrix_world
+              return ((mw @ pb.bone.tail_local) - (mw @ pb.bone.head_local)).normalized()
 
-              # Lengan di pangkuan saat duduk, atau turun rileks saat berdiri, atau tangan kanan menyentuh dahi saat pusing
-              set_bone_world_rot(pb_l_arm, RIGHT_VEC, -28.0 * sit_blend + 5.0 * dizzy_amt)
-              set_bone_world_rot(pb_l_fore, RIGHT_VEC, -45.0 * sit_blend)
+          def set_bone_world_delta(pb, parent_delta_mat, desired_delta_mat):
+              if not pb:
+                  return
+              r_rest = bone_rest_world_mat(pb)
+              m_local = (parent_delta_mat @ r_rest).inverted() @ (desired_delta_mat @ r_rest)
+              pb.rotation_mode = 'QUATERNION'
+              pb.rotation_quaternion = m_local.to_quaternion()
 
-              r_arm_ang = -28.0 * sit_blend - 115.0 * arm_touch_amt
-              r_fore_ang = -45.0 * sit_blend - 85.0 * arm_touch_amt
-              set_bone_world_rot(pb_r_arm, RIGHT_VEC, r_arm_ang)
-              set_bone_world_rot(pb_r_fore, RIGHT_VEC, r_fore_ang)
+          # Hitung quaternion konstan dari T-Pose lengan menuju turun alami ke samping badan!
+          L_DOWN_Q = bone_rest_dir(pb_l_arm).rotation_difference(Vector((-0.18, -0.05, -1.0)).normalized()) if pb_l_arm else Quaternion()
+          R_DOWN_Q = bone_rest_dir(pb_r_arm).rotation_difference(Vector(( 0.18, -0.05, -1.0)).normalized()) if pb_r_arm else Quaternion()
+          LF_DOWN_Q = bone_rest_dir(pb_l_fore).rotation_difference(Vector((-0.12, -0.10, -1.0)).normalized()) if pb_l_fore else Quaternion()
+          RF_DOWN_Q = bone_rest_dir(pb_r_fore).rotation_difference(Vector(( 0.12, -0.10, -1.0)).normalized()) if pb_r_fore else Quaternion()
 
-              # Kepala & tulang belakang limbung pusing
-              sway_fwd = 8.0 * sit_blend + 10.0 * dizzy_amt * math.sin(frame * 0.22)
-              if pb_spine:
-                  set_bone_world_rot(pb_spine, RIGHT_VEC, sway_fwd)
-              if pb_head:
-                  set_bone_world_rot(pb_head, RIGHT_VEC, 12.0 * arm_touch_amt + 6.0 * dizzy_amt * math.cos(frame * 0.18))
+          def pose_xbot(frame, sit_blend, dizzy_amt, hand_forehead_amt, body_tilt_x_deg, loc_y, loc_z):
+              xbot_root.location = (0.0, loc_y, loc_z)
+              xbot_root.rotation_euler = (math.radians(body_tilt_x_deg), 0.0, xbot_root.rotation_euler.z)
+              xbot_root.keyframe_insert("location", frame=frame)
+              xbot_root.keyframe_insert("rotation_euler", frame=frame)
 
-              for pb in [pb_l_hip, pb_r_hip, pb_l_knee, pb_r_knee, pb_l_arm, pb_r_arm, pb_l_fore, pb_r_fore, pb_spine, pb_head]:
+              id_mat = Matrix.Identity(3)
+
+              # Tulang belakang & kepala
+              sway_x = 6.0 * sit_blend + 8.0 * dizzy_amt * math.sin(frame * 0.22)
+              sway_y = 5.0 * dizzy_amt * math.cos(frame * 0.18)
+              spine_q = Quaternion(FWD_VEC, math.radians(sway_y)) @ Quaternion(RIGHT_VEC, math.radians(sway_x))
+              spine_m = spine_q.to_matrix()
+              set_bone_world_delta(pb_spine, id_mat, spine_m)
+
+              head_q = Quaternion(RIGHT_VEC, math.radians(14.0 * hand_forehead_amt + 5.0 * dizzy_amt * math.sin(frame * 0.25))) @ spine_q
+              set_bone_world_delta(pb_head, spine_m, head_q.to_matrix())
+
+              # Paha & Lutut (duduk vs berdiri)
+              hip_m = Quaternion(RIGHT_VEC, math.radians(-85.0 * sit_blend)).to_matrix()
+              set_bone_world_delta(pb_l_hip, id_mat, hip_m)
+              set_bone_world_delta(pb_r_hip, id_mat, hip_m)
+              # Betis selalu menunjuk lurus ke bawah (world delta = Identity!)
+              set_bone_world_delta(pb_l_knee, hip_m, id_mat)
+              set_bone_world_delta(pb_r_knee, hip_m, id_mat)
+
+              # Lengan Kiri (turun ke samping badan, atau sedikit maju saat duduk di sandaran)
+              l_arm_q = Quaternion(RIGHT_VEC, math.radians(-25.0 * sit_blend)) @ L_DOWN_Q
+              l_fore_q = Quaternion(RIGHT_VEC, math.radians(-52.0 * sit_blend - 10.0)) @ LF_DOWN_Q
+              set_bone_world_delta(pb_l_arm, spine_m, l_arm_q.to_matrix())
+              set_bone_world_delta(pb_l_fore, l_arm_q.to_matrix(), l_fore_q.to_matrix())
+
+              # Lengan Kanan (turun ke samping, atau terangkat menyentuh dahi saat pusing!)
+              r_arm_pitch = -25.0 * sit_blend - 115.0 * hand_forehead_amt
+              r_fore_pitch = -52.0 * sit_blend - 10.0 - 95.0 * hand_forehead_amt
+              r_arm_q = Quaternion(RIGHT_VEC, math.radians(r_arm_pitch)) @ Quaternion(FWD_VEC, math.radians(-18.0 * hand_forehead_amt)) @ R_DOWN_Q
+              r_fore_q = Quaternion(RIGHT_VEC, math.radians(r_fore_pitch)) @ RF_DOWN_Q
+              set_bone_world_delta(pb_r_arm, spine_m, r_arm_q.to_matrix())
+              set_bone_world_delta(pb_r_fore, r_arm_q.to_matrix(), r_fore_q.to_matrix())
+
+              for pb in [pb_spine, pb_head, pb_l_hip, pb_r_hip, pb_l_knee, pb_r_knee, pb_l_arm, pb_r_arm, pb_l_fore, pb_r_fore]:
                   if pb:
-                      pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
+                      pb.keyframe_insert("rotation_quaternion", frame=frame)
 
-          # Keyframe gerakan Xbot sepanjang 42 detik!
-          # 1-50: Duduk tenang di kursi
-          pose_xbot_at(1,   1.0, 0.0, 0.0, 0.0, -0.42)
-          pose_xbot_at(48,  1.0, 0.0, 0.0, 0.0, -0.42)
-          # 50-72: BERDIRI MENDADAK CEPAT!
-          pose_xbot_at(60,  0.45, 0.0, 0.0, 0.0, -0.20)
-          pose_xbot_at(74,  0.0, 0.1, 0.1, 0.0,  0.0)
-          # 75-118: Limbung pusing & tangan memegang dahi
-          for f_d in [82, 92, 102, 112, 120]:
-              pose_xbot_at(f_d, 0.0, 1.0, 0.85, 0.0, 0.0)
-          # 121-288 (Scene 2): Posisi Berbaring X-Ray (lie down horizontal!)
-          pose_xbot_at(121, 0.0, 0.0, 0.0, -82.0, 0.55)
-          pose_xbot_at(288, 0.0, 0.0, 0.0, -82.0, 0.55)
-          # 289-325 (Scene 3): Mendadak Tegak Berdiri!
-          pose_xbot_at(325, 0.0, 0.0, 0.0, 0.0, 0.0)
-          pose_xbot_at(735, 0.0, 0.0, 0.0, 0.0, 0.0)
-          # 736-1008 (Scene 5): Kembali Solid, stabil lalu sedikit lelah / menunduk "extra care"
-          pose_xbot_at(780,  0.0, 0.0, 0.0, 0.0, 0.0)
-          pose_xbot_at(910,  0.0, 0.25, 0.55, 0.0, 0.0)
-          pose_xbot_at(1008, 0.0, 0.25, 0.65, 0.0, 0.0)
+          # Jadwal Gerakan Karakter 42 Detik:
+          # Scene 1 (1-48): Duduk rapi di ArmChair_01 (y=+0.36, z=-0.41 -> pinggul pas di atas bantal kursi!)
+          pose_xbot(1,   1.0, 0.0, 0.0, 0.0,  0.36, -0.41)
+          pose_xbot(48,  1.0, 0.0, 0.0, 0.0,  0.36, -0.41)
+          # Scene 1 (48-72): Berdiri mendadak CEPAT & melangkah maju jelas di depan kursi (y=-0.20, z=0.0)!
+          pose_xbot(60,  0.45, 0.0, 0.0, 0.0,  0.08, -0.18)
+          pose_xbot(72,  0.0,  0.1, 0.1, 0.0, -0.20,  0.00)
+          # Scene 1 (75-118): Pusing limbung, tangan memegang dahi
+          for fd in [82, 92, 102, 112, 120]:
+              pose_xbot(fd, 0.0, 1.0, 0.88, 0.0, -0.20, 0.00)
+          # Scene 2 (121-288): Berbaring horizontal X-Ray ("when you sit or lie down") di (0, 0, 0.55)
+          pose_xbot(121, 0.0, 0.0, 0.0, -82.0, 0.0, 0.55)
+          pose_xbot(288, 0.0, 0.0, 0.0, -82.0, 0.0, 0.55)
+          # Scene 3-4 (289-750): Berdiri tegak X-Ray di (0, 0, 0)
+          pose_xbot(322, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+          pose_xbot(750, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+          # Scene 5 (752-1008): Kembali solid di depan kursi (y=-0.20, z=0.0) -> lelah/extra care
+          pose_xbot(775,  0.0, 0.0,  0.0,  0.0, -0.20, 0.0)
+          pose_xbot(900,  0.0, 0.25, 0.60, 0.0, -0.20, 0.0)
+          pose_xbot(1008, 0.0, 0.25, 0.65, 0.0, -0.20, 0.0)
 
           # ====================================================================
-          # 4. ORGAN ANATOMI ASLI (SKELETON, BRAIN, HEART) + PEMBULUH DARAH & RBC
+          # 5. ORGAN ANATOMI ASLI (SKELETON, BRAIN, HEART) + PEMBULUH & RBC HALUS
           # ====================================================================
           anat_root = bpy.data.objects.new("AnatomyGroup", None)
           scene.collection.objects.link(anat_root)
+          anat_meshes = []  # PENTING: Hide_render wajib diterapkan ke setiap mesh anak!
 
-          # Sinkronkan posisi & kemiringan AnatomyGroup tepat dengan tubuh manusia di Scene 2-4
-          for f, rx, pz, py, vis in [
-              (1,    0.0,   0.0,  0.0,  False),
-              (120,  0.0,   0.0,  0.0,  False),
-              (121, -82.0,  0.55, 0.0,  True),
-              (288, -82.0,  0.55, 0.0,  True),
-              (325,  0.0,   0.0,  0.0,  True),
-              (750,  0.0,   0.0,  0.0,  True),
-              (751,  0.0,   0.0,  0.0,  False),
-              (1008, 0.0,   0.0,  0.0,  False),
+          for f, rx, py, pz in [
+              (1,    0.0,   0.0, 0.0),
+              (120,  0.0,   0.0, 0.0),
+              (121, -82.0,  0.0, 0.55),
+              (288, -82.0,  0.0, 0.55),
+              (322,  0.0,   0.0, 0.0),
+              (1008, 0.0,   0.0, 0.0),
           ]:
               anat_root.location = (0.0, py, pz)
               anat_root.rotation_euler = (math.radians(rx), 0.0, 0.0)
-              anat_root.hide_render = not vis
-              anat_root.keyframe_insert(data_path="location", frame=f)
-              anat_root.keyframe_insert(data_path="rotation_euler", frame=f)
-              anat_root.keyframe_insert(data_path="hide_render", frame=f)
+              anat_root.keyframe_insert("location", frame=f)
+              anat_root.keyframe_insert("rotation_euler", frame=f)
 
-          def make_emissive_mat(name, base_col, emiss_col, emiss_strength=1.0, rough=0.35):
+          def make_emissive_mat(name, base_col, emiss_col, emiss_strength=1.0, rough=0.35, alpha=1.0):
               mat = bpy.data.materials.new(name)
               enable_nodes(mat)
               bsdf = mat.node_tree.nodes.get("Principled BSDF")
               bsdf.inputs["Base Color"].default_value = (*base_col, 1.0)
               bsdf.inputs["Roughness"].default_value = rough
+              if "Alpha" in bsdf.inputs:
+                  bsdf.inputs["Alpha"].default_value = alpha
               if "Emission Color" in bsdf.inputs:
                   bsdf.inputs["Emission Color"].default_value = (*emiss_col, 1.0)
                   bsdf.inputs["Emission Strength"].default_value = emiss_strength
               return mat
 
-          # 4A. SKELETON.GLB (Tinggi ~1.68m di dalam tubuh 1.74m)
-          skel_path = os.path.join(ASSETS_DIR, "glb", "skeleton.glb")
-          if os.path.exists(skel_path):
-              sk_objs = import_gltf(skel_path)
-              sk_root = normalize_to_height(sk_objs, 1.68, "RealSkeleton")
-              sk_root.parent = anat_root
-              sk_root.location.z += 0.02
-              # Pastikan menghadap arah yang sama (-Y)
-              mat_bone = make_emissive_mat("XRayBone", (0.78, 0.84, 0.92), (0.30, 0.45, 0.70), 0.22, 0.45)
-              for o in sk_objs:
-                  if o.type == 'MESH':
-                      o.data.materials.clear()
-                      o.data.materials.append(mat_bone)
+          # 5A. SKELETON.GLB (Tepat 1.70m di dalam tubuh 1.75m, hadap -Y)
+          sk_objs = import_gltf(os.path.join(ASSETS_DIR, "glb", "skeleton.glb"))
+          sk_root = normalize_to_height(sk_objs, 1.70, "RealSkeleton")
+          # Cek arah jari kaki skeleton (z < 0.12) agar menghadap -Y
+          deps = bpy.context.evaluated_depsgraph_get()
+          fy_sum, fy_cnt = 0.0, 0
+          for o in sk_objs:
+              if o.type == 'MESH':
+                  eo = o.evaluated_get(deps); me = eo.to_mesh()
+                  for v in me.vertices:
+                      wc = eo.matrix_world @ v.co
+                      if wc.z < 0.12:
+                          fy_sum += wc.y; fy_cnt += 1
+                  eo.to_mesh_clear()
+          if fy_cnt > 0 and (fy_sum / fy_cnt) > 0.0:
+              sk_root.rotation_euler.z += math.pi
+              bpy.context.view_layer.update()
+          sk_root.parent = anat_root
+          sk_root.location.z += 0.02
 
-          # 4B. BRAIN.GLB (Tepat di dalam tengkorak z ~ 1.54m..1.68m) + Animasi Cahaya Kurang Darah!
-          brain_path = os.path.join(ASSETS_DIR, "glb", "brain.glb")
-          mat_brain = make_emissive_mat("GlowingBrain", (0.95, 0.55, 0.65), (1.0, 0.50, 0.65), 1.8, 0.30)
+          mat_bone = make_emissive_mat("XRayBone", (0.82, 0.87, 0.94), (0.35, 0.55, 0.85), 0.25, 0.40)
+          for o in sk_objs:
+              if o.type == 'MESH':
+                  o.data.materials.clear()
+                  o.data.materials.append(mat_bone)
+                  anat_meshes.append(o)
+
+          # Cari koordinat tengkorak & dada pada skeleton agar Brain & Heart masuk PRESISI!
+          bpy.context.view_layer.update()
+          deps = bpy.context.evaluated_depsgraph_get()
+          skull_pts, chest_pts = [], []
+          for o in sk_objs:
+              if o.type == 'MESH':
+                  eo = o.evaluated_get(deps); me = eo.to_mesh()
+                  for v in me.vertices:
+                      wc = eo.matrix_world @ v.co
+                      if wc.z > 1.52:
+                          skull_pts.append(wc)
+                      elif 1.16 <= wc.z <= 1.38 and abs(wc.x) < 0.15:
+                          chest_pts.append(wc)
+                  eo.to_mesh_clear()
+          skull_center = sum(skull_pts, Vector((0,0,0))) / max(1, len(skull_pts)) if skull_pts else Vector((0, 0.01, 1.62))
+          chest_center = sum(chest_pts, Vector((0,0,0))) / max(1, len(chest_pts)) if chest_pts else Vector((0, 0.0, 1.26))
+
+          # 5B. BRAIN.GLB (Tepat di dalam tengkorak!)
+          br_objs = import_gltf(os.path.join(ASSETS_DIR, "glb", "brain.glb"))
+          br_root = normalize_to_height(br_objs, 0.135, "RealBrain")
+          br_root.parent = anat_root
+          br_root.location = (skull_center.x, skull_center.y + 0.01, skull_center.z - 0.065)
+          mat_brain = make_emissive_mat("GlowingBrain", (0.95, 0.52, 0.62), (1.0, 0.48, 0.62), 1.8, 0.30)
           brain_bsdf = mat_brain.node_tree.nodes.get("Principled BSDF")
-          if os.path.exists(brain_path):
-              br_objs = import_gltf(brain_path)
-              br_root = normalize_to_height(br_objs, 0.145, "RealBrain")
-              br_root.parent = anat_root
-              br_root.location.z = 1.535
-              br_root.location.y = 0.01
-              for o in br_objs:
-                  if o.type == 'MESH':
-                      o.data.materials.clear()
-                      o.data.materials.append(mat_brain)
+          for o in br_objs:
+              if o.type == 'MESH':
+                  o.data.materials.clear(); o.data.materials.append(mat_brain)
+                  anat_meshes.append(o)
 
-          # Keyframe warna & cahaya Otak: Cerah (Scene 2) -> Meredup Biru Pucat saat tekanan drop (Scene 3) -> Pulih Cerah (Scene 4-5)
           if "Emission Color" in brain_bsdf.inputs:
               for f, col, strg in [
-                  (120, (1.0, 0.52, 0.65), 2.2),
-                  (315, (1.0, 0.52, 0.65), 2.2),
-                  (390, (0.28, 0.45, 0.95), 0.35),  # Drop tekanan darah ke otak!
-                  (475, (0.28, 0.45, 0.95), 0.35),
-                  (520, (0.45, 0.85, 1.00), 2.6),   # Otak mengirim sinyal darurat!
-                  (680, (1.0, 0.55, 0.42), 2.8),    # Darah kembali mengalir deras!
-                  (750, (1.0, 0.62, 0.52), 3.0),
+                  (120, (1.0, 0.52, 0.65), 2.0),
+                  (315, (1.0, 0.52, 0.65), 2.0),
+                  (395, (0.22, 0.42, 0.95), 0.30),
+                  (475, (0.22, 0.42, 0.95), 0.30),
+                  (525, (0.40, 0.88, 1.00), 2.5),
+                  (690, (1.0, 0.56, 0.44), 2.8),
+                  (750, (1.0, 0.62, 0.50), 3.0),
               ]:
                   brain_bsdf.inputs["Emission Color"].default_value = (*col, 1.0)
                   brain_bsdf.inputs["Emission Strength"].default_value = strg
-                  brain_bsdf.inputs["Emission Color"].keyframe_insert(data_path="default_value", frame=f)
-                  brain_bsdf.inputs["Emission Strength"].keyframe_insert(data_path="default_value", frame=f)
+                  brain_bsdf.inputs["Emission Color"].keyframe_insert("default_value", frame=f)
+                  brain_bsdf.inputs["Emission Strength"].keyframe_insert("default_value", frame=f)
 
-          # 4C. HEART.GLB (Di dalam rongga dada z ~ 1.18m..1.32m) + Detak Jantung Dipercepat!
-          heart_path = os.path.join(ASSETS_DIR, "glb", "heart.glb")
+          # 5C. HEART.GLB (Tepat di dalam rongga dada!)
+          hr_objs = import_gltf(os.path.join(ASSETS_DIR, "glb", "heart.glb"))
+          hr_root = normalize_to_height(hr_objs, 0.125, "RealHeart")
+          hr_root.parent = anat_root
+          hr_pos = Vector((chest_center.x + 0.02, chest_center.y - 0.015, chest_center.z - 0.07))
+          hr_root.location = hr_pos
+          base_hs = hr_root.scale.x
           mat_heart = make_emissive_mat("GlowingHeart", (0.78, 0.08, 0.12), (0.95, 0.10, 0.15), 1.4, 0.25)
-          if os.path.exists(heart_path):
-              hr_objs = import_gltf(heart_path)
-              hr_root = normalize_to_height(hr_objs, 0.145, "RealHeart")
-              hr_root.parent = anat_root
-              hr_root.location = (0.025, -0.025, 1.19)
-              base_hs = hr_root.scale.x
-              for o in hr_objs:
-                  if o.type == 'MESH':
-                      o.data.materials.clear()
-                      o.data.materials.append(mat_heart)
+          for o in hr_objs:
+              if o.type == 'MESH':
+                  o.data.materials.clear(); o.data.materials.append(mat_heart)
+                  anat_meshes.append(o)
 
-              # Animasi detak jantung: normal (f 120..480) -> CEPAT EKSTREM di Scene 4 (481..720)!
-              phase_h = 0.0
-              for f in range(120, 755, 2):
-                  bpm = 68.0 if f < 470 else (68.0 + min(1.0, (f - 470) / 140.0) * 82.0)  # 68 -> 150 BPM!
-                  phase_h += (bpm / 60.0) * (2.0 / float(FPS)) * 2.0 * math.pi
-                  beat = max(0.0, math.sin(phase_h)) ** 4
-                  sc_mult = 1.0 + 0.13 * beat
-                  hr_root.scale = (base_hs * sc_mult, base_hs * sc_mult, base_hs * sc_mult)
-                  hr_root.keyframe_insert(data_path="scale", frame=f)
+          phase_h = 0.0
+          for f in range(120, 755, 2):
+              bpm = 68.0 if f < 470 else (68.0 + min(1.0, (f - 470) / 140.0) * 82.0)
+              phase_h += (bpm / 60.0) * (2.0 / float(FPS)) * 2.0 * math.pi
+              beat = max(0.0, math.sin(phase_h)) ** 4
+              sc_mult = 1.0 + 0.13 * beat
+              hr_root.scale = (base_hs * sc_mult, base_hs * sc_mult, base_hs * sc_mult)
+              hr_root.keyframe_insert("scale", frame=f)
 
-          # 4D. PEMBULUH DARAH 3D (ARTERI MERAH & VENA BIRU) + PENYEMPITAN PEMBULUH DARAH!
-          def make_vessel_curve(name, pts, base_radius, mat, constrict_in_s4=False):
-              curve_data = bpy.data.curves.new(name, type='CURVE')
-              curve_data.dimensions = '3D'
-              curve_data.resolution_u = 16
-              curve_data.bevel_depth = base_radius
-              curve_data.bevel_resolution = 6
-              spline = curve_data.splines.new('NURBS')
-              spline.points.add(len(pts) - 1)
+          # 5D. PEMBULUH DARAH KACA SEMI-TRANSPARAN + RBC MENGALIR DI DALAMNYA!
+          def make_translucent_vessel_mat(name, col):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              n = mat.node_tree.nodes; l = mat.node_tree.links
+              n.clear()
+              out = n.new("ShaderNodeOutputMaterial")
+              mix = n.new("ShaderNodeMixShader")
+              lw  = n.new("ShaderNodeLayerWeight"); lw.inputs["Blend"].default_value = 0.35
+              tr  = n.new("ShaderNodeBsdfTransparent")
+              em  = n.new("ShaderNodeEmission")
+              em.inputs["Color"].default_value = (*col, 1.0)
+              em.inputs["Strength"].default_value = 1.4
+              l.new(lw.outputs["Facing"], mix.inputs["Fac"])
+              l.new(tr.outputs["BSDF"], mix.inputs[1])
+              l.new(em.outputs["Emission"], mix.inputs[2])
+              l.new(mix.outputs["Shader"], out.inputs["Surface"])
+              return mat
+
+          mat_art_tube  = make_translucent_vessel_mat("ArtGlassTube",  (1.0, 0.16, 0.20))
+          mat_vein_tube = make_translucent_vessel_mat("VeinGlassTube", (0.20, 0.55, 1.0))
+
+          def make_vessel_curve(name, pts, base_radius, mat, constrict_s4=True):
+              cdata = bpy.data.curves.new(name, type='CURVE')
+              cdata.dimensions = '3D'
+              cdata.resolution_u = 18
+              cdata.bevel_depth = base_radius
+              cdata.bevel_resolution = 6
+              sp = cdata.splines.new('NURBS')
+              sp.points.add(len(pts) - 1)
               for i, p in enumerate(pts):
-                  spline.points[i].co = (p[0], p[1], p[2], 1.0)
-              spline.use_endpoint_u = True
-              obj = bpy.data.objects.new(name, curve_data)
+                  sp.points[i].co = (p[0], p[1], p[2], 1.0)
+              sp.use_endpoint_u = True
+              obj = bpy.data.objects.new(name, cdata)
               scene.collection.objects.link(obj)
               obj.parent = anat_root
               obj.data.materials.append(mat)
+              anat_meshes.append(obj)
 
-              if constrict_in_s4:
-                  # Scene 4: Pembuluh darah menyempit ("narrowing blood vessels") untuk menaikkan tekanan!
-                  for f, rad in [(120, base_radius), (490, base_radius), (570, base_radius * 0.52), (710, base_radius * 0.55), (750, base_radius * 0.85)]:
-                      curve_data.bevel_depth = rad
-                      curve_data.keyframe_insert(data_path="bevel_depth", frame=f)
+              if constrict_s4:
+                  for f, rad in [(120, base_radius), (490, base_radius), (575, base_radius * 0.54), (710, base_radius * 0.56), (750, base_radius * 0.85)]:
+                      cdata.bevel_depth = rad
+                      cdata.keyframe_insert("bevel_depth", frame=f)
               return obj
 
-          mat_artery = make_emissive_mat("ArteryGlow", (0.85, 0.08, 0.12), (1.0, 0.12, 0.18), 1.3, 0.25)
-          mat_vein   = make_emissive_mat("VeinGlow",   (0.10, 0.30, 0.85), (0.15, 0.45, 1.0), 0.9, 0.30)
+          hz = hr_pos.z + 0.055
+          bz = skull_center.z - 0.02
+          carotid_r = [(hr_pos.x, hr_pos.y, hz), (0.028, hr_pos.y, hz + 0.08), (0.026, skull_center.y, bz - 0.08), (0.020, skull_center.y, bz)]
+          carotid_l = [(hr_pos.x, hr_pos.y, hz), (-0.028, hr_pos.y, hz + 0.08), (-0.026, skull_center.y, bz - 0.08), (-0.020, skull_center.y, bz)]
+          leg_r_pts = [(hr_pos.x, hr_pos.y, hz - 0.02), (0.01, 0.0, 0.98), (0.085, 0.0, 0.82), (0.095, -0.01, 0.45), (0.095, 0.0, 0.12)]
+          leg_l_pts = [(hr_pos.x, hr_pos.y, hz - 0.02), (-0.01, 0.0, 0.98), (-0.085, 0.0, 0.82), (-0.095, -0.01, 0.45), (-0.095, 0.0, 0.12)]
 
-          # Jalur Arteri: Kaki -> Perut -> Jantung -> Leher -> Otak
-          carotid_pts = [(0.025, -0.02, 1.27), (0.032, -0.01, 1.38), (0.028, 0.0, 1.48), (0.022, 0.01, 1.56)]
-          carotid_l   = [(-0.025, -0.01, 1.28), (-0.032, -0.01, 1.40), (-0.025, 0.0, 1.50), (-0.02, 0.01, 1.56)]
-          aorta_r_leg = [(0.02, -0.02, 1.22), (0.01, -0.01, 0.98), (0.08, 0.0, 0.82), (0.10, -0.01, 0.45), (0.10, 0.0, 0.10)]
-          aorta_l_leg = [(0.02, -0.02, 1.22), (-0.01, -0.01, 0.98), (-0.08, 0.0, 0.82), (-0.10, -0.01, 0.45), (-0.10, 0.0, 0.10)]
+          make_vessel_curve("Vessel_Carotid_R", carotid_r, 0.014, mat_art_tube,  True)
+          make_vessel_curve("Vessel_Carotid_L", carotid_l, 0.013, mat_art_tube,  True)
+          make_vessel_curve("Vessel_Leg_R",     leg_r_pts, 0.016, mat_art_tube,  True)
+          make_vessel_curve("Vessel_Leg_L",     leg_l_pts, 0.016, mat_vein_tube, True)
 
-          make_vessel_curve("Vessel_Carotid_R", carotid_pts, 0.013, mat_artery, True)
-          make_vessel_curve("Vessel_Carotid_L", carotid_l,   0.012, mat_artery, True)
-          make_vessel_curve("Vessel_Leg_R",     aorta_r_leg, 0.015, mat_artery, True)
-          make_vessel_curve("Vessel_Leg_L",     aorta_l_leg, 0.015, mat_vein,   True)
-
-          # 4E. PARTIKEL SEL DARAH MERAH (RBC) + SINYAL SARAF + PANAH GRAVITASI
-          mat_rbc = make_emissive_mat("RedBloodCell", (0.92, 0.04, 0.08), (1.0, 0.08, 0.12), 2.5, 0.20)
-          bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.011, depth=0.005, location=(0, 0, -500))
+          # 5E. SEL DARAH MERAH KECIL (RADIUS 0.0065m -> RAPI DI DALAM PEMBULUH!)
+          mat_rbc = make_emissive_mat("RedBloodCell", (0.95, 0.04, 0.08), (1.0, 0.08, 0.12), 2.8, 0.20)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.0065, depth=0.003, location=(0, 0, -500))
           rbc_tpl = bpy.context.active_object
           rbc_tpl.data.materials.append(mat_rbc)
           rbc_tpl.hide_render = True
 
-          def eval_polyline(pts, t):
+          def eval_poly(pts, t):
               t = max(0.0, min(1.0, t))
               seg = t * (len(pts) - 1)
               idx = min(len(pts) - 2, int(seg))
-              lt = seg - idx
-              p0, p1 = Vector(pts[idx]), Vector(pts[idx + 1])
-              return p0.lerp(p1, lt)
+              return Vector(pts[idx]).lerp(Vector(pts[idx + 1]), seg - idx)
 
-          # 32 RBC di leher->otak + 40 RBC di kedua kaki (Pooling di Scene 2 -> Jatuh di Scene 3 -> Melesat naik di Scene 4-5!)
-          for i in range(34):
+          for i in range(36):
               rbc = rbc_tpl.copy()
-              rbc.hide_render = False
               rbc.parent = anat_root
               scene.collection.objects.link(rbc)
-              pts = carotid_pts if i % 2 == 0 else carotid_l
-              base_t = (i / 34.0)
+              anat_meshes.append(rbc)
+              pts = carotid_r if i % 2 == 0 else carotid_l
+              bt = i / 36.0
               for f in range(120, 755, 4):
                   if f < 288:
-                      t = (base_t + (f - 120) * 0.006) % 1.0  # Aliran normal
+                      t = (bt + (f - 120) * 0.006) % 1.0
                   elif f < 475:
-                      t = max(0.05, (base_t - (f - 288) * 0.0035) % 1.0)  # Turun ditarik gravitasi!
+                      t = max(0.04, (bt - (f - 288) * 0.0032) % 1.0)
                   else:
-                      t = (base_t + (f - 475) * 0.018) % 1.0  # MELESAT NAIK saat jantung & pembuluh darah bekerja!
-                  pos = eval_polyline(pts, t)
-                  rbc.location = (pos.x + math.sin(f * 0.2 + i) * 0.004, pos.y, pos.z)
-                  rbc.rotation_euler = (f * 0.12 + i, f * 0.08, 0.0)
-                  rbc.keyframe_insert(data_path="location", frame=f)
-                  rbc.keyframe_insert(data_path="rotation_euler", frame=f)
+                      t = (bt + (f - 475) * 0.018) % 1.0
+                  pos = eval_poly(pts, t)
+                  rbc.location = (pos.x + math.sin(f * 0.2 + i) * 0.002, pos.y, pos.z)
+                  rbc.rotation_euler = (f * 0.14 + i, f * 0.09, 0.0)
+                  rbc.keyframe_insert("location", frame=f)
+                  rbc.keyframe_insert("rotation_euler", frame=f)
 
           for i in range(44):
               rbc = rbc_tpl.copy()
-              rbc.hide_render = False
               rbc.parent = anat_root
               scene.collection.objects.link(rbc)
-              pts = aorta_r_leg if i % 2 == 0 else aorta_l_leg
-              base_t = 0.45 + (i / 44.0) * 0.55
+              anat_meshes.append(rbc)
+              pts = leg_r_pts if i % 2 == 0 else leg_l_pts
+              bt = 0.45 + (i / 44.0) * 0.55
               for f in range(120, 755, 4):
                   if f < 475:
-                      # Mengumpul (pooling) di bagian bawah kaki!
-                      t = 0.65 + ((base_t + (f - 120) * 0.003) % 0.35)
+                      t = 0.65 + ((bt + (f - 120) * 0.003) % 0.35)
                   else:
-                      # Dipompa balik ke atas!
-                      t = (base_t - (f - 475) * 0.012) % 1.0
-                  pos = eval_polyline(pts, t)
-                  rbc.location = (pos.x + math.cos(f * 0.2 + i) * 0.006, pos.y, pos.z)
-                  rbc.rotation_euler = (0.0, f * 0.1 + i, f * 0.15)
-                  rbc.keyframe_insert(data_path="location", frame=f)
-                  rbc.keyframe_insert(data_path="rotation_euler", frame=f)
+                      t = (bt - (f - 475) * 0.012) % 1.0
+                  pos = eval_poly(pts, t)
+                  rbc.location = (pos.x + math.cos(f * 0.2 + i) * 0.002, pos.y, pos.z)
+                  rbc.rotation_euler = (0.0, f * 0.11 + i, f * 0.14)
+                  rbc.keyframe_insert("location", frame=f)
+                  rbc.keyframe_insert("rotation_euler", frame=f)
 
-          # Sinyal Saraf Listrik (Otak -> Jantung) di Scene 4 (frame 485..650)
-          mat_nerve = make_emissive_mat("NervePulse", (0.2, 0.9, 1.0), (0.3, 0.95, 1.0), 6.0, 0.1)
+          # Sinyal Saraf Otak -> Jantung di Scene 4
+          mat_nerve = make_emissive_mat("NervePulse", (0.2, 0.92, 1.0), (0.3, 0.96, 1.0), 6.0, 0.1)
           for s_i in range(6):
-              bpy.ops.mesh.primitive_uv_sphere_add(radius=0.018, location=(0, 0, 1.5))
+              bpy.ops.mesh.primitive_uv_sphere_add(radius=0.012, location=(0, 0, bz))
               sp = bpy.context.active_object
               sp.parent = anat_root
               sp.data.materials.append(mat_nerve)
-              start_f = 485 + s_i * 22
-              for f, z_val, vis_s in [(1, 1.52, 0.001), (start_f - 1, 1.52, 0.001), (start_f, 1.52, 1.2), (start_f + 16, 1.24, 1.2), (start_f + 18, 1.22, 0.001)]:
-                  sp.location = (0.015, -0.01, z_val)
-                  sp.scale = (vis_s, vis_s, vis_s)
-                  sp.keyframe_insert(data_path="location", frame=f)
-                  sp.keyframe_insert(data_path="scale", frame=f)
+              anat_meshes.append(sp)
+              sf = 485 + s_i * 22
+              for f, zv, vs in [(120, bz, 0.001), (sf - 1, bz, 0.001), (sf, bz, 1.1), (sf + 16, hz, 1.1), (sf + 18, hz, 0.001)]:
+                  sp.location = (0.01, hr_pos.y, zv)
+                  sp.scale = (vs, vs, vs)
+                  sp.keyframe_insert("location", frame=f)
+                  sp.keyframe_insert("scale", frame=f)
+
+          # SEMBUNYIKAN SEMUA OBJEK ANATOMI DI SCENE 1 (1-120) & SCENE 5 (751-1008)!
+          for a_obj in anat_meshes:
+              a_obj.hide_render = True;  a_obj.keyframe_insert("hide_render", frame=1)
+              a_obj.hide_render = False; a_obj.keyframe_insert("hide_render", frame=121)
+              a_obj.hide_render = True;  a_obj.keyframe_insert("hide_render", frame=751)
 
           # ====================================================================
-          # 5. EFEK VISUAL KHAS: DIZZY SPOTS (SCENE 1), PANAH GRAVITASI (S2-S3), WATER DROP (S5)
+          # 6. PANAH GRAVITASI (S2-S3) & TETES AIR KACA RAPI (S5)
           # ====================================================================
-          # A. Dizzy Bokeh Spots muncul di depan lensa saat berdiri mendadak (Frame 75..120)
-          mat_spot = make_emissive_mat("DizzySpot", (1.0, 0.92, 0.65), (1.0, 0.85, 0.45), 3.5, 0.1)
-          for sp_i in range(10):
-              bpy.ops.mesh.primitive_uv_sphere_add(radius=0.025 + (sp_i % 3) * 0.012, location=(0, 0, 0))
-              spot = bpy.context.active_object
-              spot.data.materials.append(mat_spot)
-              ox = (random.uniform(-0.35, 0.35))
-              oz = 1.45 + random.uniform(-0.25, 0.25)
-              oy = -0.75 + random.uniform(-0.15, 0.15)
-              for f, sc, dx in [(1, 0.001, 0), (74, 0.001, 0), (84, 1.0, 0.05), (108, 1.2, -0.06), (120, 0.001, 0)]:
-                  spot.location = (ox + dx, oy, oz)
-                  spot.scale = (sc, sc * 0.2, sc)
-                  spot.keyframe_insert(data_path="location", frame=f)
-                  spot.keyframe_insert(data_path="scale", frame=f)
-
-          # B. Panah Gravitasi Merah Bercahaya menarik ke bawah di Scene 2 & Scene 3 (Frame 135..460)
-          mat_grav = make_emissive_mat("GravityArrow", (1.0, 0.22, 0.15), (1.0, 0.25, 0.12), 3.0, 0.2)
-          for g_i, gx in enumerate([-0.34, 0.34]):
-              bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.045, depth=0.12, location=(gx, -0.15, 0.9))
+          mat_grav = make_emissive_mat("GravityArrow", (1.0, 0.22, 0.15), (1.0, 0.25, 0.12), 2.5, 0.2)
+          for gx in [-0.36, 0.36]:
+              bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.04, depth=0.11, location=(gx, -0.15, 0.9))
               arr = bpy.context.active_object
               arr.rotation_euler.x = math.radians(180)
               arr.data.materials.append(mat_grav)
-              for f in range(120, 470, 15):
-                  cycle = ((f - 120) % 45) / 45.0
-                  vis = 1.0 if (135 <= f <= 450) else 0.001
-                  arr.location = (gx, -0.15, 1.15 - cycle * 0.65)
-                  arr.scale = (vis, vis, vis)
-                  arr.keyframe_insert(data_path="location", frame=f)
-                  arr.keyframe_insert(data_path="scale", frame=f)
+              arr.hide_render = True;  arr.keyframe_insert("hide_render", frame=1)
+              arr.hide_render = False; arr.keyframe_insert("hide_render", frame=135)
+              arr.hide_render = True;  arr.keyframe_insert("hide_render", frame=465)
+              for f in range(135, 466, 15):
+                  cyc = ((f - 135) % 45) / 45.0
+                  arr.location = (gx, -0.15, 1.12 - cyc * 0.60)
+                  arr.keyframe_insert("location", frame=f)
 
-          # C. Simbol Tetes Air Dehidrasi Bercahaya di Scene 5 (Frame 830..1008)
-          mat_water = make_emissive_mat("CareDrop", (0.25, 0.78, 1.0), (0.30, 0.82, 1.0), 2.8, 0.1)
-          bpy.ops.mesh.primitive_uv_sphere_add(radius=0.06, location=(0.36, -0.1, 1.45))
+          # Tetes air kaca halus berbentuk tetes air asli (Scene 5: frame 835..1008)
+          mat_drop = make_translucent_vessel_mat("WaterDropGlass", (0.28, 0.82, 1.0))
+          bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, radius=0.055, location=(0.35, -0.22, 1.48))
           drop = bpy.context.active_object
-          drop.scale = (0.85, 0.85, 1.35)
-          drop.data.materials.append(mat_water)
-          for f, sc, dz in [(1, 0.001, 0), (825, 0.001, 0), (845, 1.0, 0.05), (930, 1.1, 0.0), (1008, 1.0, 0.04)]:
-              drop.scale = (0.85 * sc, 0.85 * sc, 1.35 * sc)
-              drop.location = (0.36, -0.1, 1.48 + dz)
-              drop.keyframe_insert(data_path="scale", frame=f)
-              drop.keyframe_insert(data_path="location", frame=f)
+          for v in drop.data.vertices:
+              if v.co.z > 0:
+                  t = v.co.z / 0.055
+                  v.co.x *= (1.0 - 0.72 * t)
+                  v.co.y *= (1.0 - 0.72 * t)
+                  v.co.z *= 1.55
+          drop.data.materials.append(mat_drop)
+          bpy.ops.object.shade_smooth()
+          drop.hide_render = True;  drop.keyframe_insert("hide_render", frame=1)
+          drop.hide_render = False; drop.keyframe_insert("hide_render", frame=835)
+          for f, dz in [(835, -0.02), (920, 0.04), (1008, -0.01)]:
+              drop.location = (0.35, -0.22, 1.48 + dz)
+              drop.keyframe_insert("location", frame=f)
 
           # ====================================================================
-          # 6. 5 KAMERA SINEMATIK 9:16 VERTIKAL (TIMELINE MARKERS - BEBAS SMEAR!)
+          # 7. 5 KAMERA SINEMATIK 9:16 + EFEK DIZZY DOF BLUR & BLACKOUT!
           # ====================================================================
           def add_cam(name, sf, ef, loc_s, loc_e, tgt_s, tgt_e, lens=40.0, fstop=2.8, dof=2.2):
               bpy.ops.object.camera_add(location=loc_s)
@@ -801,9 +938,7 @@ jobs:
               tgt = bpy.data.objects.new(f"{name}_Tgt", None)
               scene.collection.objects.link(tgt)
               tr = cam.constraints.new(type='TRACK_TO')
-              tr.target = tgt
-              tr.track_axis = 'TRACK_NEGATIVE_Z'
-              tr.up_axis = 'UP_Y'
+              tr.target = tgt; tr.track_axis = 'TRACK_NEGATIVE_Z'; tr.up_axis = 'UP_Y'
 
               cam.location = loc_s; cam.keyframe_insert("location", frame=sf)
               cam.location = loc_e; cam.keyframe_insert("location", frame=ef)
@@ -814,24 +949,31 @@ jobs:
               m.camera = cam
               return cam
 
-          # Scene 1 (1-120): Duduk di kursi -> berdiri mendadak -> close-up pusing!
-          c1 = add_cam("Cam_S1", 1, 120, (-1.1, -2.5, 1.25), (-0.45, -1.65, 1.48), (0.0, 0.1, 0.95), (0.0, 0.0, 1.46), lens=38.0, fstop=2.8, dof=1.8)
+          # Scene 1 (1-120): Duduk di kursi -> berdiri mendadak -> dizzy blur & tunnel exposure drop!
+          c1 = add_cam("Cam_S1", 1, 120, (-1.05, -2.55, 1.25), (-0.42, -1.75, 1.52), (0.0, 0.25, 0.92), (0.0, -0.20, 1.48), lens=38.0, fstop=3.2, dof=2.1)
           scene.camera = c1
+          for f, fs, exp in [(1, 3.2, 0.0), (70, 3.2, 0.0), (86, 0.7, -1.3), (102, 0.6, -1.5), (120, 2.8, 0.0)]:
+              c1.data.dof.aperture_fstop = fs
+              c1.data.dof.keyframe_insert("aperture_fstop", frame=f)
+              scene.view_settings.exposure = exp
+              scene.view_settings.keyframe_insert("exposure", frame=f)
+          scene.view_settings.exposure = 0.0
+          scene.view_settings.keyframe_insert("exposure", frame=121)
 
-          # Scene 2 (121-288): X-Ray Reclined (Blood pooling di kaki)
-          add_cam("Cam_S2", 121, 288, (-1.15, -0.65, 1.15), (-1.45, 0.55, 0.95), (0.0, 0.35, 0.55), (0.0, 0.15, 0.55), lens=42.0, fstop=3.2, dof=1.5)
+          # Scene 2 (121-288): X-Ray Berbaring -> menyorot rangka & aliran sel darah kumpul di kaki
+          add_cam("Cam_S2", 121, 288, (-1.20, -0.75, 1.15), (-1.45, 0.50, 0.98), (0.0, 0.35, 0.56), (0.0, 0.12, 0.56), lens=42.0, fstop=3.5, dof=1.6)
 
-          # Scene 3 (289-480): Berdiri cepat -> Whip-tilt naik ke Otak yang meredup biru!
-          add_cam("Cam_S3", 289, 480, (0.95, -2.15, 0.65), (0.35, -1.05, 1.56), (0.0, 0.0, 0.70), (0.0, 0.0, 1.56), lens=45.0, fstop=2.5, dof=1.2)
+          # Scene 3 (289-480): Berdiri tegak -> whip-tilt naik ke Tengkorak & Otak yang meredup
+          add_cam("Cam_S3", 289, 480, (0.85, -2.05, 0.75), (0.32, -0.95, skull_center.z), (0.0, 0.0, 0.85), (0.0, 0.0, skull_center.z), lens=46.0, fstop=2.8, dof=1.2)
 
-          # Scene 4 (481-720): Macro Dada -> Jantung berdetak cepat + Pembuluh darah menyempit!
-          add_cam("Cam_S4", 481, 720, (-0.38, -0.78, 1.26), (0.36, -0.72, 1.32), (0.02, -0.02, 1.24), (0.02, 0.0, 1.32), lens=55.0, fstop=2.2, dof=0.8)
+          # Scene 4 (481-720): Macro Rongga Dada -> Jantung asli + Penyempitan pembuluh darah
+          add_cam("Cam_S4", 481, 720, (-0.36, -0.72, hr_pos.z + 0.05), (0.34, -0.68, hr_pos.z + 0.14), (hr_pos.x, hr_pos.y, hr_pos.z + 0.05), (hr_pos.x, hr_pos.y, hr_pos.z + 0.14), lens=55.0, fstop=2.4, dof=0.75)
 
-          # Scene 5 (721-1008): Otak pulih cerah -> Pull-back ke manusia solid + pesan extra care
-          add_cam("Cam_S5", 721, 1008, (0.28, -0.88, 1.56), (-0.75, -2.35, 1.38), (0.0, 0.0, 1.54), (0.0, 0.05, 1.22), lens=38.0, fstop=2.8, dof=2.1)
+          # Scene 5 (721-1008): Otak pulih cerah -> Pull-back ke manusia berdiri stabil di ruangan hangat
+          add_cam("Cam_S5", 721, 1008, (0.28, -0.82, skull_center.z), (-0.78, -2.35, 1.38), (0.0, 0.0, skull_center.z - 0.02), (0.0, -0.15, 1.18), lens=38.0, fstop=3.2, dof=2.1)
 
           # ====================================================================
-          # 7. SETTING CYCLES 9:16 VERTIKAL (1080x1920) + OIDN + AGX
+          # 8. SETTING CYCLES 9:16 VERTIKAL (1080x1920) + OIDN + AGX
           # ====================================================================
           scene.render.engine = 'CYCLES'
           scene.cycles.device = 'CPU'
@@ -886,13 +1028,13 @@ jobs:
   # JOB 1: RENDER 18 BATCH PARALEL (56 FRAME PER BATCH = 1008 FRAME)
   # ============================================================================
   render-batch:
-    name: Render Batch ${{ matrix.batch }}/17
+    name: Render Batch ${{ matrix.batch }}/16
     needs: prepare-scene
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
     steps:
       - name: Restore Blender cache
