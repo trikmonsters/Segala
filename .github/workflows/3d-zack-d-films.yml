@@ -6,22 +6,22 @@ on:
       samples:
         description: "Cycles samples per frame (28 cepat & bersih dengan OIDN, 48-64 ekstra halus)"
         required: false
-        default: "28"
+        default: "24"
       resolution_scale:
         description: "Skala resolusi 9:16 (50 = 540x960 preview cepat, 100 = 1080x1920 Full HD)"
         required: false
-        default: "100"
+        default: "50"
       audio_url:
         description: "Opsional: URL langsung file audio (.mp3/.wav) jika tidak ditaruh di folder audio/"
         required: false
-        default: ""
+        default: "https://github.com/trikmonsters/Segala/raw/refs/heads/main/audio/zackd%20films.wav"
 
 env:
   BLENDER_VERSION: "5.2.3"
   BLENDER_MAJOR: "5.2"
   TOTAL_FRAMES: 1008       # 42 detik x 24 FPS = 1008 frame
   FPS: 24
-  BATCH_COUNT: 18          # 1008 / 18 = 56 frame per batch
+  BATCH_COUNT: 13          # 1008 / 18 = 56 frame per batch
 
 jobs:
   # ============================================================================
