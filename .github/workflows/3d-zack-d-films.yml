@@ -63,9 +63,12 @@ concurrency:
 
 env:
   BLENDER_VERSION: "5.2.3"
-  BLENDER_DIR: "${{ runner.temp }}/blender-5.2.3"
   BLENDER_ARCHIVE: "blender-5.2.3-linux-x64.tar.xz"
   BATCH_SIZE: "48"
+  BLENDER_MAJOR: "5.2"
+  TOTAL_FRAMES: 1008       # 42 detik x 24 FPS = 1008 frame
+  FPS: 24
+  BATCH_COUNT: 18          
 
 jobs:
   prepare-scene:
@@ -81,8 +84,8 @@ jobs:
         id: blender-cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.BLENDER_DIR }}
-          key: blender-${{ runner.os }}-${{ env.BLENDER_VERSION }}-linux-x64
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
 
       - name: Download Blender 5.2.3 (only in Job 0)
         if: steps.blender-cache.outputs.cache-hit != 'true'
