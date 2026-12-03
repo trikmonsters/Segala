@@ -1,46 +1,54 @@
-name: Render Roblox 3D Doodle Village (10s 9:16 - 5 Scenes - 10 Batches)
+
+name: Render Ultra-Realistic 3D Medical Animation - Orthostatic Dizziness (43s 9:16 - 5 Scenes - 24 Batches)
 
 on:
   workflow_dispatch:
     inputs:
       samples:
-        description: "Cycles samples per frame (32 cepat untuk tes CPU GHA, 64-128 lebih bersih)"
+        description: "Cycles samples per frame (32 cepat untuk CPU GHA, 64-128 lebih halus)"
         required: false
         default: "32"
       resolution_scale:
         description: "Skala resolusi 9:16 (50 = 540x960 cepat, 100 = 1080x1920 Full HD)"
         required: false
         default: "100"
+      audio_url:
+        description: "URL langsung ke file audio narasi (.wav/.mp3/.m4a). Kosongkan untuk otomatis memakai file di folder audio/ repo"
+        required: false
+        default: ""
 
 env:
   BLENDER_VERSION: "5.2.3"
   BLENDER_MAJOR: "5.2"
-  TOTAL_FRAMES: 300        # 10 detik x 30 FPS = 300 frame
-  FPS: 30
-  BATCH_COUNT: 10          # 30 frame per batch
+  TOTAL_FRAMES: 1032       # 43 detik x 24 FPS = 1032 frame (cocok dengan audio narasi 42.41 detik)
+  FPS: 24
+  BATCH_COUNT: 24          # 43 frame per batch (optimal 30-50 frame/batch)
 
 jobs:
   # ============================================================================
-  # JOB 0: UNDUH BLENDER + ASET REALISTIS & RAKIT 5 SCENE ROBLOX DOODLE
+  # JOB 0: UNDUH BLENDER 5.2.3 LTS + ASET ASLI & RAKIT 5 SCENE MEDIS ULTRA-REALISTIS
   # ============================================================================
   prepare-scene:
-    name: Download Assets & Build 5-Scene Roblox World
+    name: Download Blender 5.2.3, Real 3D Assets & Assemble 5-Scene Medical World
     runs-on: ubuntu-latest
 
     steps:
-      - name: Restore Blender cache
+      - name: Checkout repository (untuk deteksi folder assets/ dan audio/)
+        uses: actions/checkout@v4
+
+      - name: Restore Blender 5.2.3 cache
         uses: actions/cache@v4
         with:
           path: ~/blender
           key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
 
-      - name: Restore Roblox Doodle Assets cache
+      - name: Restore 3D Medical & Environment Assets cache
         uses: actions/cache@v4
         with:
-          path: ~/roblox_assets
-          key: roblox-doodle-polyhaven-assets-v1
+          path: ~/medical_3d_assets
+          key: medical-3d-polyhaven-mixamo-organui-v1
 
-      - name: Install Blender & system dependencies
+      - name: Install Blender 5.2.3 LTS & system dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -56,8 +64,9 @@ jobs:
               "https://download.blender.org/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
             )
             for URL in "${MIRRORS[@]}"; do
-              echo "Downloading Blender from: $URL"
-              if curl -fSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" --retry 3 --retry-delay 3 "$URL" -o "$TMP_TAR"; then
+              echo "Downloading Blender ${BLENDER_VERSION} from: $URL"
+              if curl -fSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36" \
+                --retry 3 --retry-delay 3 "$URL" -o "$TMP_TAR"; then
                 tar -xf "$TMP_TAR" --strip-components=1 -C "$HOME/blender"
                 rm -f "$TMP_TAR"
                 break
@@ -67,16 +76,18 @@ jobs:
           fi
           "$HOME/blender/blender" --version
 
-      - name: Download Poly Haven Environment, Props & Animal GLBs
+      - name: Download Poly Haven PBR/HDRI/Models, Mixamo GLB & OrganUI Anatomy GLBs
         run: |
           cat << 'EOF' > download_assets.py
           import json
           import os
           import urllib.request
 
-          ASSETS_DIR = os.path.expanduser("~/roblox_assets")
+          ASSETS_DIR = os.path.expanduser("~/medical_3d_assets")
           os.makedirs(ASSETS_DIR, exist_ok=True)
-          HEADERS = {"User-Agent": "RobloxDoodleGHA/1.0 (https://github.com)"}
+          HEADERS = {
+              "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Medical3DGHA/1.0 (https://github.com)"
+          }
 
           def fetch_json(url):
               req = urllib.request.Request(url, headers=HEADERS)
@@ -85,7 +96,7 @@ jobs:
 
           def download_file(url, dest):
               if os.path.exists(dest) and os.path.getsize(dest) > 0:
-                  return
+                  return True
               os.makedirs(os.path.dirname(dest), exist_ok=True)
               req = urllib.request.Request(url, headers=HEADERS)
               with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
@@ -94,16 +105,17 @@ jobs:
                       if not chunk:
                           break
                       f.write(chunk)
+              return os.path.exists(dest) and os.path.getsize(dest) > 0
 
           def download_hdri(asset_id):
               dest = os.path.join(ASSETS_DIR, "hdri", f"{asset_id}.hdr")
-              if os.path.exists(dest):
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
                   return
               data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
               hdri_node = data.get("hdri", {})
               for res in ["2k", "1k"]:
                   if res in hdri_node and "hdr" in hdri_node[res]:
-                      print(f"[HDRI] {asset_id} ({res})")
+                      print(f"[HDRI] Downloading {asset_id} ({res})")
                       download_file(hdri_node[res]["hdr"]["url"], dest)
                       return
 
@@ -116,6 +128,7 @@ jobs:
                   "nor":   ["nor_gl", "Normal", "nor_dx"],
                   "rough": ["Rough", "roughness"],
                   "disp":  ["Displacement", "disp", "Bump"],
+                  "ao":    ["AO", "ao"],
               }
               for target_key, keys in map_candidates.items():
                   found_key = next((k for k in keys if k in data), None)
@@ -138,10 +151,10 @@ jobs:
               os.makedirs(mod_dir, exist_ok=True)
               data = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
               gltf_root = data.get("gltf", {})
-              for res in ["1k", "2k"]:
+              for res in ["2k", "1k"]:
                   if res in gltf_root and "gltf" in gltf_root[res]:
                       entry = gltf_root[res]["gltf"]
-                      print(f"[MODEL] Poly Haven {asset_id} ({res})")
+                      print(f"[MODEL] Downloading Poly Haven {asset_id} ({res})")
                       download_file(entry["url"], gltf_dest)
                       for rel_path, inc_info in entry.get("include", {}).items():
                           safe_rel = os.path.normpath(rel_path).lstrip("/\\")
@@ -150,103 +163,160 @@ jobs:
                           download_file(inc_info["url"], os.path.join(mod_dir, safe_rel))
                       return
 
-          try:
-              download_hdri("meadow_2")
-          except Exception as e:
-              print("Warn HDRI:", e)
+          def download_organui_glb(repo_name, out_filename):
+              dest = os.path.join(ASSETS_DIR, "glb", out_filename)
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                  return
+              api_url = f"https://api.github.com/repos/organui/{repo_name}/contents/public/models"
+              try:
+                  items = fetch_json(api_url)
+                  for item in items:
+                      name = item.get("name", "")
+                      if name.lower().endswith(".glb"):
+                          dl_url = item.get("download_url") or (
+                              f"https://cdn.jsdelivr.net/gh/organui/{repo_name}@main/public/models/{name}"
+                          )
+                          print(f"[ORGANUI] Downloading {repo_name}/{name}")
+                          if download_file(dl_url, dest):
+                              return
+              except Exception as exc:
+                  print(f"[WARN] GitHub API lookup failed for {repo_name}: {exc}")
 
-          for tex_id in ["leafy_grass", "grass_path_2", "dark_paneled_wood", "riet_01"]:
+              # Fallback direct jsDelivr candidates
+              for candidate in [
+                  f"https://cdn.jsdelivr.net/gh/organui/{repo_name}@main/public/models/{out_filename}",
+                  f"https://cdn.jsdelivr.net/gh/organui/{repo_name}@main/public/models/model.glb",
+              ]:
+                  try:
+                      print(f"[ORGANUI-FALLBACK] Trying {candidate}")
+                      if download_file(candidate, dest):
+                          return
+                  except Exception:
+                      pass
+
+          # 1. Interior HDRI (warm natural daylight indoor lounge)
+          for hdri_id in ["lythwood_lounge", "kiara_interior"]:
+              try:
+                  download_hdri(hdri_id)
+              except Exception as e:
+                  print(f"[WARN] HDRI {hdri_id}: {e}")
+
+          # 2. 2K PBR Textures (floor, plaster wall, rug, wood trim)
+          for tex_id in ["wood_floor_deck", "painted_plaster_wall", "dirty_carpet", "dark_paneled_wood"]:
               try:
                   download_texture(tex_id)
               except Exception as e:
-                  print(f"Warn tex {tex_id}:", e)
+                  print(f"[WARN] Texture {tex_id}: {e}")
 
+          # 3. Real 3D Interior Furniture & Plants from Poly Haven
           for mod_id in [
-              "pine_tree_01", "fern_02", "grass_medium_01",
-              "rock_moss_set_02", "painted_wooden_bench", "wooden_lantern_01"
+              "ArmChair_01",
+              "Sofa_01",
+              "potted_plant_01",
+              "potted_plant_02",
+              "painted_wooden_bench",
           ]:
               try:
                   download_polyhaven_model(mod_id)
               except Exception as e:
-                  print(f"Warn model {mod_id}:", e)
+                  print(f"[WARN] Model {mod_id}: {e}")
 
-          GLB_ANIMALS = {
-              "fox.glb":   "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Fox/glTF-Binary/Fox.glb",
-              "stork.glb": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Stork.glb",
+          # 4. Open Mixamo-Rigged Human Character GLB (no mixamo.com auth needed)
+          MIXAMO_GLBS = {
+              "xbot.glb": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb",
+              "soldier.glb": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb",
           }
           glb_dir = os.path.join(ASSETS_DIR, "glb")
           os.makedirs(glb_dir, exist_ok=True)
-          for fname, url in GLB_ANIMALS.items():
+          for fname, url in MIXAMO_GLBS.items():
               try:
-                  print(f"[GLB] {fname}")
+                  print(f"[MIXAMO-GLB] Downloading {fname}")
                   download_file(url, os.path.join(glb_dir, fname))
               except Exception as e:
-                  print(f"Warn GLB {fname}:", e)
+                  print(f"[WARN] GLB {fname}: {e}")
 
-          print("All assets ready.")
+          # 5. Real Anatomical 3D Organ GLBs from OrganUI (Heart & Brain)
+          download_organui_glb("heart-3d", "heart.glb")
+          download_organui_glb("brain-3d", "brain.glb")
+
+          print("[OK] Asset download phase complete.")
           EOF
           python3 download_assets.py
 
-      - name: Assemble 5-Scene Roblox 3D Doodle World (Zero-Collision Verified)
+      - name: Assemble 5-Scene Ultra-Realistic Medical World (Blender 5.2.3 Cycles + Zero-Collision)
         env:
           RENDER_SAMPLES: ${{ github.event.inputs.samples || '32' }}
           RENDER_SCALE: ${{ github.event.inputs.resolution_scale || '100' }}
           RENDER_FPS: ${{ env.FPS }}
           RENDER_TOTAL_FRAMES: ${{ env.TOTAL_FRAMES }}
+          REPO_ASSETS_DIR: ${{ github.workspace }}/assets
         run: |
-          cat << 'EOF' > assemble_roblox_world.py
+          cat << 'EOF' > assemble_medical_scene.py
           import bpy
+          import bmesh
           import math
           import os
           import random
-          from mathutils import Vector
+          from mathutils import Vector, Matrix, Euler
 
-          ASSETS_DIR = os.path.expanduser("~/roblox_assets")
+          ASSETS_DIR = os.path.expanduser("~/medical_3d_assets")
+          REPO_ASSETS_DIR = os.environ.get("REPO_ASSETS_DIR", os.path.abspath("assets"))
           SAMPLES = int(os.environ.get("RENDER_SAMPLES", "32"))
           RES_PERCENT = int(os.environ.get("RENDER_SCALE", "100"))
-          FPS = int(os.environ.get("RENDER_FPS", "30"))
-          TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "300"))
+          FPS = int(os.environ.get("RENDER_FPS", "24"))
+          TOTAL_FRAMES = int(os.environ.get("RENDER_TOTAL_FRAMES", "1032"))
 
-          def enable_nodes(db):
-              if bpy.app.version[0] < 5 and hasattr(db, "use_nodes"):
-                  db.use_nodes = True
+          random.seed(2026)
+
+          # Scene cut frames synced to audio timestamps (24 FPS, 43s = 1032 frames):
+          # Scene 1: 00:00 - 00:05 (frames   1..120) -> Sitting in living room -> stands up fast -> dizzy
+          # Scene 2: 00:05 - 00:12 (frames 121..288) -> Cut-away lower body -> blood pooling in leg veins
+          # Scene 3: 00:12 - 00:23 (frames 289..552) -> Standing suddenly -> gravity pulls blood down, BP drops to brain
+          # Scene 4: 00:23 - 00:30 (frames 553..720) -> Brain signal -> Heart accelerates + vessels constrict (macro)
+          # Scene 5: 00:30 - 00:43 (frames 721..1032) -> Pressure restores -> character steadies & walks cleanly in room
+          S1_START, S1_END = 1, 120
+          S2_START, S2_END = 121, 288
+          S3_START, S3_END = 289, 552
+          S4_START, S4_END = 553, 720
+          S5_START, S5_END = 721, TOTAL_FRAMES
+
+          def enable_nodes(datablock):
+              if bpy.app.version[0] < 5 and hasattr(datablock, "use_nodes"):
+                  datablock.use_nodes = True
 
           bpy.ops.wm.read_factory_settings(use_empty=True)
           scene = bpy.context.scene
-          random.seed(2026)
+          scene.frame_start = 1
+          scene.frame_end = TOTAL_FRAMES
+          scene.render.fps = FPS
 
           # ====================================================================
-          # 1. KONTUR TANAH, JALAN & SISTEM ANTI-TABRAKAN (OBSTACLES)
+          # 1. TERRAIN / LANTAI & REGISTRASI RINTANGAN STATIS (OBSTACLES)
           # ====================================================================
-          OBSTACLES = []  # List of (name, x, y, radius)
-
-          def road_center_y(x):
-              return math.sin(x * 0.07) * 1.8
+          OBSTACLES = []  # List of dicts: {"name": str, "x": float, "y": float, "r": float}
 
           def terrain_z(x, y):
-              dist = abs(y - road_center_y(x))
-              base_wave = math.sin(x * 0.05) * 0.12
-              if dist <= 2.4:
-                  return base_wave
-              hill = (math.sin(x * 0.11) * math.cos(y * 0.11) * 1.1) + (math.sin(x * 0.22 + y * 0.18) * 0.2)
-              blend = min(1.0, (dist - 2.4) / 4.2)
-              return base_wave * (1.0 - blend) + (hill + (dist - 2.4) * 0.06) * blend
-
-          def is_clear_from_road_and_obstacles(x, y, min_road_dist=3.0, self_radius=0.5):
-              if abs(y - road_center_y(x)) < min_road_dist:
-                  return False
-              for _, ox, oy, orad in OBSTACLES:
-                  if math.hypot(x - ox, y - oy) < (orad + self_radius + 0.35):
-                      return False
-              return True
+              # Lantai ruang tamu kayu dengan variasi mikro realistis (0.0m nominal)
+              return 0.0
 
           def register_obstacle(name, x, y, radius):
-              OBSTACLES.append((name, x, y, radius))
+              OBSTACLES.append({"name": name, "x": float(x), "y": float(y), "r": float(radius)})
+
+          def add_bevel(obj, width=0.012, segments=3):
+              if obj.type != 'MESH':
+                  return
+              bev = obj.modifiers.new("Bevel", 'BEVEL')
+              bev.width = width
+              bev.segments = segments
+              bev.limit_method = 'ANGLE'
+              bev.angle_limit = math.radians(30.0)
+              bpy.context.view_layer.objects.active = obj
+              bpy.ops.object.shade_smooth()
 
           # ====================================================================
-          # 2. PENCAHAYAAN REALISTIS (MEADOW HDRI + WARM GOLDEN SUN)
+          # 2. PENCAHAYAAN FISIK REALISTIS (POLY HAVEN HDRI + 1 SUN FISIK + AGX)
           # ====================================================================
-          world = bpy.data.worlds.new("RobloxDoodleWorld")
+          world = bpy.data.worlds.new("MedicalLivingRoomWorld")
           scene.world = world
           enable_nodes(world)
           wn = world.node_tree.nodes
@@ -255,42 +325,164 @@ jobs:
 
           w_out = wn.new("ShaderNodeOutputWorld")
           w_bg = wn.new("ShaderNodeBackground")
-          hdr_path = os.path.join(ASSETS_DIR, "hdri", "meadow_2.hdr")
-          if os.path.exists(hdr_path):
+          hdr_candidates = [
+              os.path.join(ASSETS_DIR, "hdri", "lythwood_lounge.hdr"),
+              os.path.join(ASSETS_DIR, "hdri", "kiara_interior.hdr"),
+          ]
+          hdr_path = next((p for p in hdr_candidates if os.path.exists(p) and os.path.getsize(p) > 0), None)
+          if hdr_path:
+              tex_coord = wn.new("ShaderNodeTexCoord")
+              mapping = wn.new("ShaderNodeMapping")
+              mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(35.0))
               env_tex = wn.new("ShaderNodeTexEnvironment")
               env_tex.image = bpy.data.images.load(hdr_path)
-              w_bg.inputs["Strength"].default_value = 1.15
+              w_bg.inputs["Strength"].default_value = 0.85
+              wl.new(tex_coord.outputs["Generated"], mapping.inputs["Vector"])
+              wl.new(mapping.outputs["Vector"], env_tex.inputs["Vector"])
               wl.new(env_tex.outputs["Color"], w_bg.inputs["Color"])
           else:
               sky = wn.new("ShaderNodeTexSky")
               sky.sky_type = 'MULTIPLE_SCATTERING'
-              w_bg.inputs["Strength"].default_value = 0.85
+              w_bg.inputs["Strength"].default_value = 0.65
               wl.new(sky.outputs["Color"], w_bg.inputs["Color"])
           wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
 
-          bpy.ops.object.light_add(type='SUN', location=(0, 0, 30))
+          # Satu matahari fisik utama yang masuk miring dari jendela ruang tamu
+          bpy.ops.object.light_add(type='SUN', location=(6.0, -5.0, 8.0))
           sun = bpy.context.active_object
-          sun.rotation_euler = (math.radians(58.0), math.radians(12.0), math.radians(-42.0))
-          sun.data.energy = 3.0
-          sun.data.angle = math.radians(2.2)
-          sun.data.color = (1.0, 0.90, 0.76)
+          sun.name = "MainPhysicalSun"
+          sun.rotation_euler = (math.radians(52.0), math.radians(16.0), math.radians(-38.0))
+          sun.data.energy = 3.8
+          sun.data.angle = math.radians(1.6)
+          sun.data.color = (1.0, 0.93, 0.84)
 
           # ====================================================================
-          # 3. MATERIAL PBR POLY HAVEN & MATERIAL ROBLOX DOODLE
+          # 3. ENGINE MATERIAL ANTI-"GAME HP JADUL" (NO FLAT COLORS!)
+          #    Setiap material memakai Noise + Dirt + AO + Roughness ColorRamp + Bump
           # ====================================================================
           def find_tex_file(tex_dir, prefix):
               for ext in ["jpg", "png"]:
                   p = os.path.join(tex_dir, f"{prefix}.{ext}")
-                  if os.path.exists(p):
+                  if os.path.exists(p) and os.path.getsize(p) > 0:
                       return p
               return None
 
-          def make_polyhaven_material(name, asset_id, uv_scale=(10.0, 10.0, 10.0), use_box=False, bump_dist=0.04, fallback=(0.3, 0.3, 0.3)):
+          def build_micro_detail_material(
+              name,
+              base_color=(0.5, 0.5, 0.5),
+              dirt_color=(0.15, 0.12, 0.10),
+              rough_min=0.35,
+              rough_max=0.78,
+              noise_scale=18.0,
+              bump_strength=0.18,
+              bump_distance=0.008,
+              subsurface=0.0,
+              coat=0.0,
+              transmission=0.0,
+              ior=1.45,
+              metallic=0.0,
+              emission_color=None,
+              emission_strength=0.0,
+          ):
               mat = bpy.data.materials.new(name)
               enable_nodes(mat)
               n = mat.node_tree.nodes
               l = mat.node_tree.links
-              bsdf = n.get("Principled BSDF") or n.new("ShaderNodeBsdfPrincipled")
+              n.clear()
+
+              out = n.new("ShaderNodeOutputMaterial")
+              bsdf = n.new("ShaderNodeBsdfPrincipled")
+              l.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+              coord = n.new("ShaderNodeTexCoord")
+
+              # Multi-scale procedural noise for micro-variation & dirt breakup
+              noise_macro = n.new("ShaderNodeTexNoise")
+              noise_macro.inputs["Scale"].default_value = noise_scale * 0.35
+              noise_macro.inputs["Detail"].default_value = 8.0
+              noise_macro.inputs["Roughness"].default_value = 0.62
+              l.new(coord.outputs["Object"], noise_macro.inputs["Vector"])
+
+              noise_micro = n.new("ShaderNodeTexNoise")
+              noise_micro.inputs["Scale"].default_value = noise_scale * 2.2
+              noise_micro.inputs["Detail"].default_value = 10.0
+              noise_micro.inputs["Roughness"].default_value = 0.72
+              l.new(coord.outputs["Object"], noise_micro.inputs["Vector"])
+
+              # Ambient Occlusion node for realistic crevice darkening
+              ao = n.new("ShaderNodeAmbientOcclusion")
+              ao.samples = 8
+              ao.inputs["Distance"].default_value = 0.35
+              ao.inputs["Color"].default_value = (*base_color, 1.0)
+
+              # Dirt mask via ColorRamp from macro noise
+              dirt_ramp = n.new("ShaderNodeValToRGB")
+              dirt_ramp.color_ramp.elements[0].position = 0.35
+              dirt_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+              dirt_ramp.color_ramp.elements[1].position = 0.75
+              dirt_ramp.color_ramp.elements[1].color = (0.45, 0.45, 0.45, 1.0)
+              l.new(noise_macro.outputs["Fac"], dirt_ramp.inputs["Fac"])
+
+              mix_dirt = n.new("ShaderNodeMix")
+              mix_dirt.data_type = 'RGBA'
+              mix_dirt.blend_type = 'MIX'
+              mix_dirt.inputs[6].default_value = (*base_color, 1.0)
+              mix_dirt.inputs[7].default_value = (*dirt_color, 1.0)
+              l.new(dirt_ramp.outputs["Color"], mix_dirt.inputs[0])
+
+              # Multiply AO into base+dirt color
+              mix_ao = n.new("ShaderNodeMix")
+              mix_ao.data_type = 'RGBA'
+              mix_ao.blend_type = 'MULTIPLY'
+              mix_ao.inputs[0].default_value = 0.65
+              l.new(mix_dirt.outputs[2], mix_ao.inputs[6])
+              l.new(ao.outputs["AO"], mix_ao.inputs[7])
+              l.new(mix_ao.outputs[2], bsdf.inputs["Base Color"])
+
+              # Roughness variation via ColorRamp (never uniform plastic)
+              rough_ramp = n.new("ShaderNodeValToRGB")
+              rough_ramp.color_ramp.elements[0].position = 0.25
+              rough_ramp.color_ramp.elements[0].color = (rough_min, rough_min, rough_min, 1.0)
+              rough_ramp.color_ramp.elements[1].position = 0.80
+              rough_ramp.color_ramp.elements[1].color = (rough_max, rough_max, rough_max, 1.0)
+              l.new(noise_micro.outputs["Fac"], rough_ramp.inputs["Fac"])
+              l.new(rough_ramp.outputs["Color"], bsdf.inputs["Roughness"])
+
+              # Micro surface bump
+              bump = n.new("ShaderNodeBump")
+              bump.inputs["Strength"].default_value = bump_strength
+              bump.inputs["Distance"].default_value = bump_distance
+              l.new(noise_micro.outputs["Fac"], bump.inputs["Height"])
+              l.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+              bsdf.inputs["Metallic"].default_value = metallic
+              bsdf.inputs["IOR"].default_value = ior
+              if subsurface > 0.0 and "Subsurface Weight" in bsdf.inputs:
+                  bsdf.inputs["Subsurface Weight"].default_value = subsurface
+                  if "Subsurface Scale" in bsdf.inputs:
+                      bsdf.inputs["Subsurface Scale"].default_value = 0.025
+              if coat > 0.0 and "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = coat
+                  if "Coat Roughness" in bsdf.inputs:
+                      bsdf.inputs["Coat Roughness"].default_value = 0.14
+              if transmission > 0.0 and "Transmission Weight" in bsdf.inputs:
+                  bsdf.inputs["Transmission Weight"].default_value = transmission
+              if emission_color is not None and emission_strength > 0.0 and "Emission Color" in bsdf.inputs:
+                  bsdf.inputs["Emission Color"].default_value = (*emission_color, 1.0)
+                  bsdf.inputs["Emission Strength"].default_value = emission_strength
+
+              return mat
+
+          def make_polyhaven_pbr_material(name, asset_id, uv_scale=(4.0, 4.0, 1.0), use_box=False, bump_dist=0.025, fallback=(0.35, 0.30, 0.25)):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              n = mat.node_tree.nodes
+              l = mat.node_tree.links
+              n.clear()
+
+              out = n.new("ShaderNodeOutputMaterial")
+              bsdf = n.new("ShaderNodeBsdfPrincipled")
+              l.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
               tex_dir = os.path.join(ASSETS_DIR, "textures", asset_id)
               diff_p = find_tex_file(tex_dir, "diff")
@@ -311,19 +503,47 @@ jobs:
                   node.image = img
                   if use_box:
                       node.projection = 'BOX'
-                      node.projection_blend = 0.25
+                      node.projection_blend = 0.22
                   l.new(mapping.outputs["Vector"], node.inputs["Vector"])
                   return node
 
-              if diff_p:
-                  l.new(load_img(diff_p, False).outputs["Color"], bsdf.inputs["Base Color"])
-              else:
-                  bsdf.inputs["Base Color"].default_value = (*fallback, 1.0)
+              # Procedural dirt & AO overlay even on top of Poly Haven 2K PBR textures
+              noise = n.new("ShaderNodeTexNoise")
+              noise.inputs["Scale"].default_value = 6.5
+              noise.inputs["Detail"].default_value = 8.0
+              l.new(coord.outputs["Object"], noise.inputs["Vector"])
 
-              if rgh_p:
-                  l.new(load_img(rgh_p, True).outputs["Color"], bsdf.inputs["Roughness"])
+              ao = n.new("ShaderNodeAmbientOcclusion")
+              ao.samples = 8
+              ao.inputs["Distance"].default_value = 0.45
+
+              if diff_p:
+                  diff_node = load_img(diff_p, False)
+                  mix_ao = n.new("ShaderNodeMix")
+                  mix_ao.data_type = 'RGBA'
+                  mix_ao.blend_type = 'MULTIPLY'
+                  mix_ao.inputs[0].default_value = 0.45
+                  l.new(diff_node.outputs["Color"], mix_ao.inputs[6])
+                  l.new(ao.outputs["AO"], mix_ao.inputs[7])
+                  l.new(mix_ao.outputs[2], bsdf.inputs["Base Color"])
               else:
-                  bsdf.inputs["Roughness"].default_value = 0.85
+                  return build_micro_detail_material(name, fallback, (fallback[0]*0.4, fallback[1]*0.4, fallback[2]*0.4))
+
+              # Roughness + micro variation via ColorRamp
+              if rgh_p:
+                  rgh_node = load_img(rgh_p, True)
+                  rgh_mix = n.new("ShaderNodeMix")
+                  rgh_mix.data_type = 'FLOAT'
+                  rgh_mix.inputs[0].default_value = 0.18
+                  l.new(rgh_node.outputs["Color"], rgh_mix.inputs[2])
+                  l.new(noise.outputs["Fac"], rgh_mix.inputs[3])
+                  l.new(rgh_mix.outputs[0], bsdf.inputs["Roughness"])
+              else:
+                  rr = n.new("ShaderNodeValToRGB")
+                  rr.color_ramp.elements[0].color = (0.35, 0.35, 0.35, 1.0)
+                  rr.color_ramp.elements[1].color = (0.82, 0.82, 0.82, 1.0)
+                  l.new(noise.outputs["Fac"], rr.inputs["Fac"])
+                  l.new(rr.outputs["Color"], bsdf.inputs["Roughness"])
 
               norm_out = None
               if nor_p:
@@ -333,9 +553,17 @@ jobs:
                   norm_out = nmap.outputs["Normal"]
               if dsp_p:
                   bump = n.new("ShaderNodeBump")
-                  bump.inputs["Strength"].default_value = 0.45
+                  bump.inputs["Strength"].default_value = 0.35
                   bump.inputs["Distance"].default_value = bump_dist
                   l.new(load_img(dsp_p, True).outputs["Color"], bump.inputs["Height"])
+                  if norm_out:
+                      l.new(norm_out, bump.inputs["Normal"])
+                  norm_out = bump.outputs["Normal"]
+              else:
+                  bump = n.new("ShaderNodeBump")
+                  bump.inputs["Strength"].default_value = 0.12
+                  bump.inputs["Distance"].default_value = 0.008
+                  l.new(noise.outputs["Fac"], bump.inputs["Height"])
                   if norm_out:
                       l.new(norm_out, bump.inputs["Normal"])
                   norm_out = bump.outputs["Normal"]
@@ -343,395 +571,346 @@ jobs:
                   l.new(norm_out, bsdf.inputs["Normal"])
               return mat
 
-          def make_stylized_mat(name, color, roughness=0.35, coat=0.25, emission=0.0):
+          def enhance_imported_materials(objs, wetness_coat=0.0, sss_weight=0.0):
+              """Tambahkan AO + Noise Roughness + Micro Bump pada material impor agar bebas warna flat."""
+              visited = set()
+              for obj in objs:
+                  if obj.type != 'MESH' or not obj.data:
+                      continue
+                  for slot in obj.material_slots:
+                      mat = slot.material
+                      if not mat or mat.name in visited:
+                          continue
+                      visited.add(mat.name)
+                      enable_nodes(mat)
+                      n = mat.node_tree.nodes
+                      l = mat.node_tree.links
+                      bsdf = next((nd for nd in n if nd.type == 'BSDF_PRINCIPLED'), None)
+                      if not bsdf:
+                          continue
+                      coord = n.new("ShaderNodeTexCoord")
+                      noise = n.new("ShaderNodeTexNoise")
+                      noise.inputs["Scale"].default_value = 26.0
+                      noise.inputs["Detail"].default_value = 8.0
+                      l.new(coord.outputs["Object"], noise.inputs["Vector"])
+
+                      # Inject AO into Base Color if not already connected or multiply over existing link
+                      ao = n.new("ShaderNodeAmbientOcclusion")
+                      ao.samples = 8
+                      ao.inputs["Distance"].default_value = 0.25
+                      bc_in = bsdf.inputs["Base Color"]
+                      mix_ao = n.new("ShaderNodeMix")
+                      mix_ao.data_type = 'RGBA'
+                      mix_ao.blend_type = 'MULTIPLY'
+                      mix_ao.inputs[0].default_value = 0.42
+                      if bc_in.is_linked:
+                          src_sock = bc_in.links[0].from_socket
+                          l.remove(bc_in.links[0])
+                          l.new(src_sock, mix_ao.inputs[6])
+                      else:
+                          mix_ao.inputs[6].default_value = tuple(bc_in.default_value)
+                      l.new(ao.outputs["AO"], mix_ao.inputs[7])
+                      l.new(mix_ao.outputs[2], bc_in)
+
+                      # Roughness micro-variation
+                      r_in = bsdf.inputs["Roughness"]
+                      if not r_in.is_linked:
+                          ramp = n.new("ShaderNodeValToRGB")
+                          base_r = float(r_in.default_value)
+                          ramp.color_ramp.elements[0].position = 0.2
+                          ramp.color_ramp.elements[0].color = (max(0.08, base_r - 0.14),)*3 + (1.0,)
+                          ramp.color_ramp.elements[1].position = 0.85
+                          ramp.color_ramp.elements[1].color = (min(0.95, base_r + 0.18),)*3 + (1.0,)
+                          l.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+                          l.new(ramp.outputs["Color"], r_in)
+
+                      # Micro bump if normal not linked
+                      n_in = bsdf.inputs["Normal"]
+                      if not n_in.is_linked:
+                          bump = n.new("ShaderNodeBump")
+                          bump.inputs["Strength"].default_value = 0.14
+                          bump.inputs["Distance"].default_value = 0.005
+                          l.new(noise.outputs["Fac"], bump.inputs["Height"])
+                          l.new(bump.outputs["Normal"], n_in)
+
+                      if wetness_coat > 0.0 and "Coat Weight" in bsdf.inputs:
+                          bsdf.inputs["Coat Weight"].default_value = wetness_coat
+                          if "Coat Roughness" in bsdf.inputs:
+                              bsdf.inputs["Coat Roughness"].default_value = 0.12
+                      if sss_weight > 0.0 and "Subsurface Weight" in bsdf.inputs:
+                          bsdf.inputs["Subsurface Weight"].default_value = sss_weight
+                          if "Subsurface Scale" in bsdf.inputs:
+                              bsdf.inputs["Subsurface Scale"].default_value = 0.02
+
+          # Material Lingkungan
+          mat_floor = make_polyhaven_pbr_material("PBR_WoodFloor", "wood_floor_deck", (5.5, 5.5, 1.0), False, 0.015, (0.28, 0.19, 0.12))
+          mat_wall  = make_polyhaven_pbr_material("PBR_PlasterWall", "painted_plaster_wall", (1.6, 1.6, 1.6), True, 0.012, (0.76, 0.73, 0.68))
+          mat_rug   = make_polyhaven_pbr_material("PBR_LivingRug", "dirty_carpet", (4.0, 3.0, 1.0), False, 0.022, (0.34, 0.30, 0.27))
+          mat_trim  = make_polyhaven_pbr_material("PBR_WoodTrim", "dark_paneled_wood", (1.2, 1.2, 1.2), True, 0.010, (0.18, 0.12, 0.08))
+          mat_glass = build_micro_detail_material("PBR_WindowGlass", (0.92, 0.96, 1.0), (0.85, 0.90, 0.95), 0.02, 0.08, 12.0, 0.02, 0.002, transmission=0.92, ior=1.52)
+
+          # Material Medis Ultra-Realistis (Basah, Subsurface, Micro-Bump)
+          mat_artery = build_micro_detail_material("Med_Artery", (0.62, 0.045, 0.055), (0.34, 0.015, 0.02), 0.14, 0.36, 42.0, 0.24, 0.004, subsurface=0.45, coat=0.72)
+          mat_vein   = build_micro_detail_material("Med_Vein",   (0.11, 0.14, 0.42),   (0.05, 0.06, 0.22),  0.16, 0.40, 38.0, 0.22, 0.004, subsurface=0.35, coat=0.68)
+          mat_rbc    = build_micro_detail_material("Med_RBC",    (0.74, 0.025, 0.03),  (0.40, 0.01, 0.012), 0.12, 0.32, 60.0, 0.18, 0.002, subsurface=0.65, coat=0.82)
+          mat_heart_organ = build_micro_detail_material("Med_HeartTissue", (0.52, 0.065, 0.075), (0.28, 0.03, 0.035), 0.15, 0.38, 35.0, 0.30, 0.006, subsurface=0.55, coat=0.85)
+          mat_brain_organ = build_micro_detail_material("Med_BrainTissue", (0.78, 0.56, 0.52),   (0.48, 0.28, 0.26),  0.18, 0.42, 45.0, 0.32, 0.005, subsurface=0.60, coat=0.75)
+          mat_nerve_pulse = build_micro_detail_material("Med_NervePulse",  (0.25, 0.85, 1.0),    (0.10, 0.50, 0.90),  0.10, 0.25, 25.0, 0.10, 0.002, emission_color=(0.25, 0.85, 1.0), emission_strength=8.0)
+          mat_dizzy_spot  = build_micro_detail_material("Med_DizzySpots",  (0.95, 0.90, 0.72),   (0.75, 0.65, 0.45),  0.15, 0.35, 20.0, 0.05, 0.002, emission_color=(1.0, 0.95, 0.78), emission_strength=4.5)
+
+          # Shader Cut-Away Tubuh Transparan (Fresnel Glass + Skin Subsurface) untuk Scene 2 & 3
+          def make_anatomical_ghost_material(name):
               mat = bpy.data.materials.new(name)
               enable_nodes(mat)
-              bsdf = mat.node_tree.nodes.get("Principled BSDF")
-              bsdf.inputs["Base Color"].default_value = (*color, 1.0)
-              bsdf.inputs["Roughness"].default_value = roughness
+              n = mat.node_tree.nodes
+              l = mat.node_tree.links
+              n.clear()
+              out = n.new("ShaderNodeOutputMaterial")
+              mix_sh = n.new("ShaderNodeMixShader")
+              transp = n.new("ShaderNodeBsdfTransparent")
+              transp.inputs["Color"].default_value = (0.88, 0.92, 0.96, 1.0)
+              bsdf = n.new("ShaderNodeBsdfPrincipled")
+              bsdf.inputs["Base Color"].default_value = (0.72, 0.82, 0.92, 1.0)
+              bsdf.inputs["Roughness"].default_value = 0.22
               if "Coat Weight" in bsdf.inputs:
-                  bsdf.inputs["Coat Weight"].default_value = coat
-              if emission > 0 and "Emission Color" in bsdf.inputs:
-                  bsdf.inputs["Emission Color"].default_value = (*color, 1.0)
-                  bsdf.inputs["Emission Strength"].default_value = emission
+                  bsdf.inputs["Coat Weight"].default_value = 0.65
+              lw = n.new("ShaderNodeLayerWeight")
+              lw.inputs["Blend"].default_value = 0.28
+              ramp = n.new("ShaderNodeValToRGB")
+              ramp.color_ramp.elements[0].position = 0.12
+              ramp.color_ramp.elements[0].color = (0.08, 0.08, 0.08, 1.0)
+              ramp.color_ramp.elements[1].position = 0.85
+              ramp.color_ramp.elements[1].color = (0.75, 0.75, 0.75, 1.0)
+              l.new(lw.outputs["Facing"], ramp.inputs["Fac"])
+              l.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+              l.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+              l.new(bsdf.outputs["BSDF"], mix_sh.inputs[2])
+              l.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
               return mat
 
-          mat_grass  = make_polyhaven_material("PBR_Grass", "leafy_grass", (22.0, 22.0, 1.0), False, 0.05, (0.12, 0.28, 0.08))
-          mat_road   = make_polyhaven_material("PBR_Road",  "grass_path_2", (18.0, 2.2, 1.0), False, 0.06, (0.28, 0.21, 0.14))
-          mat_wood   = make_polyhaven_material("PBR_Wood",  "dark_paneled_wood", (0.8, 0.8, 0.8), True, 0.03, (0.20, 0.12, 0.07))
-          mat_roof   = make_polyhaven_material("PBR_Roof",  "riet_01", (0.9, 0.9, 0.9), True, 0.06, (0.35, 0.24, 0.15))
-          mat_window = make_stylized_mat("WarmWindow", (1.0, 0.72, 0.34), roughness=0.1, coat=0.8, emission=2.2)
+          mat_body_ghost = make_anatomical_ghost_material("Med_BodyCutawayGlass")
 
           # ====================================================================
-          # 4. TERRAIN & JALAN DESA
+          # 4. ARSITEKTUR RUANG TAMU REALISTIS BERLAPIS (LANTAI, DINDING, JENDELA, KARPET)
           # ====================================================================
-          bpy.ops.mesh.primitive_grid_add(x_subdivisions=120, y_subdivisions=120, size=90, location=(0, 0, 0), calc_uvs=True)
-          terrain = bpy.context.active_object
-          terrain.name = "VillageTerrain"
-          for v in terrain.data.vertices:
-              v.co.z = terrain_z(v.co.x, v.co.y)
-          terrain.data.materials.append(mat_grass)
-          bpy.ops.object.shade_smooth()
+          def build_living_room():
+              room_root = bpy.data.objects.new("LivingRoomArchitecture", None)
+              scene.collection.objects.link(room_root)
 
-          bpy.ops.mesh.primitive_grid_add(x_subdivisions=100, y_subdivisions=12, size=1, location=(0, 0, 0), calc_uvs=True)
-          road = bpy.context.active_object
-          road.name = "VillageRoad"
-          road.scale = (86, 4.6, 1)
-          bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-          for v in road.data.vertices:
-              v.co.y += road_center_y(v.co.x)
-              v.co.z = terrain_z(v.co.x, v.co.y) + 0.025
-          road.data.materials.append(mat_road)
-          bpy.ops.object.shade_smooth()
+              # Lantai kayu 10m x 12m dengan subdivisi halus
+              bpy.ops.mesh.primitive_grid_add(x_subdivisions=40, y_subdivisions=48, size=1, location=(0, 0, 0), calc_uvs=True)
+              floor = bpy.context.active_object
+              floor.name = "RoomFloor"
+              floor.scale = (10.0, 12.0, 1.0)
+              bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+              floor.data.materials.append(mat_floor)
+              floor.parent = room_root
 
-          # ====================================================================
-          # 5. RUMAH DESA BERTERAS + PAGAR ROBLOX STUD
-          # ====================================================================
-          def add_bevel(obj, width=0.025, segments=3):
-              bev = obj.modifiers.new("Bevel", 'BEVEL')
-              bev.width = width
-              bev.segments = segments
-              bev.limit_method = 'ANGLE'
-              bpy.context.view_layer.objects.active = obj
-              bpy.ops.object.shade_smooth()
+              # Karpet bertekstur halus di tengah ruang tamu
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.5, 0.008))
+              rug = bpy.context.active_object
+              rug.name = "LivingRoomRug"
+              rug.scale = (3.4, 4.4, 0.016)
+              bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+              rug.data.materials.append(mat_rug)
+              add_bevel(rug, 0.006, 2)
+              rug.parent = room_root
 
-          def add_house(x, y, yaw_deg):
-              register_obstacle(f"House_{x}", x, y, 3.8)
-              z = terrain_z(x, y) - 0.15
-              root = bpy.data.objects.new(f"House_{x}", None)
-              scene.collection.objects.link(root)
-              root.location = (x, y, z)
-              root.rotation_euler.z = math.radians(yaw_deg)
-
-              def part(fn, name, loc, scl, mat, **kw):
-                  fn(**kw, location=loc)
+              # Dinding belakang (Y = +5.5), dinding kiri (X = -4.5), dinding kanan berjendela (X = +4.5), plafon (Z = 3.4)
+              def make_wall_panel(wname, loc, scl, mat):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
                   o = bpy.context.active_object
-                  o.name = name
+                  o.name = wname
                   o.scale = scl
+                  bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
                   o.data.materials.append(mat)
-                  o.parent = root
-                  add_bevel(o, 0.02, 2)
+                  add_bevel(o, 0.01, 2)
+                  o.parent = room_root
                   return o
 
-              part(bpy.ops.mesh.primitive_cube_add, "Walls", (0, 0, 1.45), (2.5, 2.0, 1.45), mat_wood, size=2)
-              for sx in [-2.45, 2.45]:
-                  for sy in [-1.95, 1.95]:
-                      part(bpy.ops.mesh.primitive_cube_add, "Beam", (sx, sy, 1.45), (0.14, 0.14, 1.5), mat_wood, size=2)
-              roof = part(bpy.ops.mesh.primitive_cone_add, "Roof", (0, 0, 3.85), (3.8, 3.1, 1.35), mat_roof, vertices=4, radius1=1.0, depth=2.0)
-              roof.rotation_euler.z = math.radians(45)
-              part(bpy.ops.mesh.primitive_cube_add, "Porch", (0, -2.55, 0.15), (2.6, 0.7, 0.16), mat_wood, size=2)
-              for px in [-2.2, -0.75, 0.75, 2.2]:
-                  part(bpy.ops.mesh.primitive_cylinder_add, "Post", (px, -3.0, 1.35), (0.09, 0.09, 1.35), mat_wood, radius=1, depth=2)
-              part(bpy.ops.mesh.primitive_cube_add, "Door", (-0.6, -2.01, 1.05), (0.48, 0.06, 0.95), mat_wood, size=2)
-              part(bpy.ops.mesh.primitive_cube_add, "WinFront", (1.1, -2.01, 1.48), (0.45, 0.05, 0.42), mat_window, size=2)
-              part(bpy.ops.mesh.primitive_cube_add, "WinSide", (-2.51, 0.0, 1.48), (0.05, 0.55, 0.42), mat_window, size=2)
+              make_wall_panel("Wall_Back",  (0.0, 5.5, 1.75),  (10.0, 0.25, 3.5), mat_wall)
+              make_wall_panel("Wall_Left",  (-4.5, 0.0, 1.75), (0.25, 12.0, 3.5), mat_wall)
+              make_wall_panel("Wall_Front", (0.0, -5.8, 1.75), (10.0, 0.25, 3.5), mat_wall)
+              make_wall_panel("Ceiling",    (0.0, 0.0, 3.5),   (10.0, 12.0, 0.2), mat_wall)
 
-          add_house(-3.5,  8.5, -10)
-          add_house(11.0,  8.2, -25)
-          add_house( 7.5, -8.5, 165)
+              # Dinding kanan dengan bukaan jendela besar agar sinar SUN masuk secara fisik!
+              make_wall_panel("Wall_Right_Lower", (4.5, 0.0, 0.45),  (0.25, 12.0, 0.9), mat_wall)
+              make_wall_panel("Wall_Right_Upper", (4.5, 0.0, 3.15),  (0.25, 12.0, 0.7), mat_wall)
+              make_wall_panel("Wall_Right_Pillar1", (4.5, -3.8, 1.85), (0.25, 4.4, 2.0), mat_wall)
+              make_wall_panel("Wall_Right_Pillar2", (4.5,  3.8, 1.85), (0.25, 4.4, 2.0), mat_wall)
+
+              # Kusen kayu jendela & lis plafon/lantai (baseboard)
+              make_wall_panel("WindowFrame_Bot", (4.42, 0.0, 0.91), (0.14, 3.2, 0.06), mat_trim)
+              make_wall_panel("WindowFrame_Top", (4.42, 0.0, 2.79), (0.14, 3.2, 0.06), mat_trim)
+              make_wall_panel("WindowFrame_Mid", (4.42, 0.0, 1.85), (0.08, 0.06, 1.88), mat_trim)
+              make_wall_panel("Baseboard_Back",  (0.0, 5.36, 0.06), (9.0, 0.04, 0.12), mat_trim)
+              make_wall_panel("Baseboard_Left",  (-4.36, 0.0, 0.06), (0.04, 11.0, 0.12), mat_trim)
+
+              # Daftarkan dinding sebagai batas statis di OBSTACLES
+              for wy in range(-4, 6, 2):
+                  register_obstacle(f"WallLeft_{wy}", -4.2, wy, 0.55)
+                  register_obstacle(f"WallRight_{wy}", 4.2, wy, 0.55)
+              for wx in range(-4, 5, 2):
+                  register_obstacle(f"WallBack_{wx}", wx, 5.1, 0.55)
+
+              return room_root
+
+          room_root = build_living_room()
 
           # ====================================================================
-          # 6. IMPOR ASET POLY HAVEN & HEWAN GLB
+          # 5. UTILITAS IMPOR GLTF/GLB & BOUNDING BOX AKURAT (BLENDER 5.2+ DEPSGRAPH)
           # ====================================================================
-          def import_gltf_group(filepath):
+          def import_model_group(filepath):
               before_o = set(bpy.data.objects)
               before_a = set(bpy.data.actions)
-              bpy.ops.import_scene.gltf(filepath=filepath)
-              return [o for o in bpy.data.objects if o not in before_o], [a for a in bpy.data.actions if a not in before_a]
+              ext = os.path.splitext(filepath)[1].lower()
+              if ext == ".fbx":
+                  bpy.ops.import_scene.fbx(filepath=filepath)
+              else:
+                  bpy.ops.import_scene.gltf(filepath=filepath)
+              new_objs = [o for o in bpy.data.objects if o not in before_o]
+              new_acts = [a for a in bpy.data.actions if a not in before_a]
+              return new_objs, new_acts
 
-          def get_bbox(objs):
+          def get_evaluated_bbox(objs):
+              """Wajib untuk Blender 5.2+: hitung bounding box akurat memakai evaluated_depsgraph_get()."""
+              depsgraph = bpy.context.evaluated_depsgraph_get()
               mn = Vector((1e9, 1e9, 1e9))
               mx = Vector((-1e9, -1e9, -1e9))
-              ok = False
-              for o in objs:
-                  if o.type == 'MESH' and o.data and len(o.data.vertices) > 0:
-                      ok = True
-                      for c in o.bound_box:
-                          wc = o.matrix_world @ Vector(c)
+              found = False
+              for obj in objs:
+                  if obj.type != 'MESH':
+                      continue
+                  eo = obj.evaluated_get(depsgraph)
+                  mesh = eo.to_mesh()
+                  if mesh and len(mesh.vertices) > 0:
+                      found = True
+                      mat_w = eo.matrix_world
+                      for v in mesh.vertices:
+                          wc = mat_w @ v.co
                           mn.x = min(mn.x, wc.x); mn.y = min(mn.y, wc.y); mn.z = min(mn.z, wc.z)
                           mx.x = max(mx.x, wc.x); mx.y = max(mx.y, wc.y); mx.z = max(mx.z, wc.z)
-              return (mn, mx) if ok else (Vector((0, 0, 0)), Vector((1, 1, 1)))
+                  eo.to_mesh_clear()
+              return (mn, mx) if found else (Vector((0, 0, 0)), Vector((1, 1, 1)))
 
-          def make_template(gltf_path, target_h, name):
+          def set_hierarchy_hide_render(objs, hide_flag, frame):
+              """Terapkan hide_render ke setiap mesh anak (wajib Blender 5.2+)."""
+              for o in objs:
+                  if o.type in ('MESH', 'CURVE', 'LIGHT'):
+                      o.hide_render = hide_flag
+                      o.keyframe_insert(data_path="hide_render", frame=frame)
+
+          def place_polyhaven_prop(asset_id, target_h, name, x, y, yaw_deg=0.0, obs_radius=None):
+              gltf_path = os.path.join(ASSETS_DIR, "models", asset_id, f"{asset_id}.gltf")
               if not os.path.exists(gltf_path):
-                  return None
-              objs, _ = import_gltf_group(gltf_path)
+                  print(f"[WARN] Prop not found: {gltf_path}")
+                  return None, []
+              objs, _ = import_model_group(gltf_path)
+              enhance_imported_materials(objs)
               root = bpy.data.objects.new(name, None)
               scene.collection.objects.link(root)
               for o in objs:
                   if o.parent is None:
                       o.parent = root
               bpy.context.view_layer.update()
-              mn, mx = get_bbox(objs)
+              mn, mx = get_evaluated_bbox(objs)
               s = target_h / max(0.001, mx.z - mn.z)
               root.scale = (s, s, s)
+              root.rotation_euler.z = math.radians(yaw_deg)
               bpy.context.view_layer.update()
-              mn, _ = get_bbox(objs)
-              root.location = (0, 0, -500)
-              root.hide_render = True
-              return (root, objs, s, -mn.z)
-
-          def spawn_prop(tpl, x, y, yaw_deg=0.0, scl=1.0, z_off=0.0, obs_radius=None, add_warm_light=False):
-              if tpl is None:
-                  return None
-              _, objs, base_s, z_ground_off = tpl
+              mn, _ = get_evaluated_bbox(objs)
+              root.location = (x, y, terrain_z(x, y) - mn.z)
               if obs_radius:
-                  register_obstacle(tpl[0].name, x, y, obs_radius)
-              inst = bpy.data.objects.new("PropInst", None)
-              scene.collection.objects.link(inst)
-              z = terrain_z(x, y) + z_ground_off * scl + z_off
-              inst.location = (x, y, z)
-              inst.rotation_euler.z = math.radians(yaw_deg)
-              inst.scale = (base_s * scl, base_s * scl, base_s * scl)
-              for o in objs:
+                  register_obstacle(name, x, y, obs_radius)
+              return root, objs
+
+          # Tempatkan furnitur & tanaman Poly Haven asli di ruang tamu (seluruhnya terdaftar di OBSTACLES)
+          place_polyhaven_prop("ArmChair_01",          0.98, "HeroArmChair",   -0.25, -0.55, yaw_deg=0.0,   obs_radius=0.62)
+          place_polyhaven_prop("Sofa_01",              0.92, "LivingSofa",     -2.35,  1.80, yaw_deg=-78.0, obs_radius=1.10)
+          place_polyhaven_prop("painted_wooden_bench", 0.56, "SideBenchTable",  1.35,  1.55, yaw_deg=10.0,  obs_radius=0.68)
+          place_polyhaven_prop("potted_plant_01",      1.42, "TallPlantLeft",  -2.95,  4.10, yaw_deg=25.0,  obs_radius=0.58)
+          place_polyhaven_prop("potted_plant_02",      0.88, "CornerPlantRight", 2.85, 3.65, yaw_deg=-40.0, obs_radius=0.52)
+          place_polyhaven_prop("potted_plant_02",      0.78, "ForePlantRight",   2.35, -1.95, yaw_deg=65.0, obs_radius=0.48)
+
+          # ====================================================================
+          # 6. KARAKTER MANUSIA BER-RIG MIXAMO (PRIORITAS assets/, FALLBACK Xbot/Soldier)
+          # ====================================================================
+          def resolve_character_file():
+              if os.path.isdir(REPO_ASSETS_DIR):
+                  for fname in sorted(os.listdir(REPO_ASSETS_DIR)):
+                      low = fname.lower()
+                      if low.endswith((".glb", ".gltf", ".fbx")) and any(k in low for k in ["char", "human", "mixamo", "man", "woman", "body"]):
+                          return os.path.join(REPO_ASSETS_DIR, fname)
+              for fname in ["xbot.glb", "soldier.glb"]:
+                  p = os.path.join(ASSETS_DIR, "glb", fname)
+                  if os.path.exists(p) and os.path.getsize(p) > 0:
+                      return p
+              return None
+
+          char_path = resolve_character_file()
+          char_root = bpy.data.objects.new("HeroHumanRoot", None)
+          scene.collection.objects.link(char_root)
+          char_objs = []
+          char_acts = []
+          char_arm = None
+          char_meshes = []
+          char_orig_mats = {}
+
+          if char_path:
+              print(f"[CHARACTER] Loading Mixamo-rigged character: {char_path}")
+              char_objs, char_acts = import_model_group(char_path)
+              enhance_imported_materials(char_objs, wetness_coat=0.05, sss_weight=0.12)
+              for o in char_objs:
+                  if o.parent is None:
+                      o.parent = char_root
+                  if o.type == 'ARMATURE' and char_arm is None:
+                      char_arm = o
                   if o.type == 'MESH':
-                      d = o.copy()
-                      d.parent = inst
-                      scene.collection.objects.link(d)
-              if add_warm_light:
-                  bpy.ops.object.light_add(type='POINT', location=(x, y, terrain_z(x, y) + 0.35))
-                  pt = bpy.context.active_object
-                  pt.data.energy = 28.0
-                  pt.data.color = (1.0, 0.65, 0.25)
-                  pt.data.shadow_soft_size = 0.2
-              return inst
+                      char_meshes.append(o)
+                      char_orig_mats[o.name] = [s.material for s in o.material_slots]
 
-          tpl_pine   = make_template(os.path.join(ASSETS_DIR, "models", "pine_tree_01", "pine_tree_01.gltf"), 9.5, "Tpl_Pine")
-          tpl_fern   = make_template(os.path.join(ASSETS_DIR, "models", "fern_02", "fern_02.gltf"), 0.72, "Tpl_Fern")
-          tpl_grass  = make_template(os.path.join(ASSETS_DIR, "models", "grass_medium_01", "grass_medium_01.gltf"), 0.38, "Tpl_Grass")
-          tpl_rock   = make_template(os.path.join(ASSETS_DIR, "models", "rock_moss_set_02", "rock_moss_set_02.gltf"), 1.05, "Tpl_Rock")
-          tpl_bench  = make_template(os.path.join(ASSETS_DIR, "models", "painted_wooden_bench", "painted_wooden_bench.gltf"), 0.92, "Tpl_Bench")
-          tpl_lantern= make_template(os.path.join(ASSETS_DIR, "models", "wooden_lantern_01", "wooden_lantern_01.gltf"), 0.50, "Tpl_Lantern")
+              bpy.context.view_layer.update()
+              mn, mx = get_evaluated_bbox(char_meshes)
+              target_human_h = 1.74
+              s_hum = target_human_h / max(0.001, mx.z - mn.z)
+              char_root.scale = (s_hum, s_hum, s_hum)
+              bpy.context.view_layer.update()
+              mn, _ = get_evaluated_bbox(char_meshes)
+              CHAR_GROUND_Z_OFFSET = -mn.z
+          else:
+              raise RuntimeError("No Mixamo character GLB available (check network or assets/ folder).")
 
-          # Bangku taman & Lentera di tepi jalan (terdaftar di OBSTACLES agar tidak ditabrak)
-          bx, by = 3.2, road_center_y(3.2) + 3.05
-          spawn_prop(tpl_bench, bx, by, yaw_deg=180, scl=1.0, obs_radius=1.15)
-          spawn_prop(tpl_lantern, bx - 1.35, by - 0.1, yaw_deg=25, scl=1.0, obs_radius=0.45, add_warm_light=True)
-          spawn_prop(tpl_lantern, 7.2, road_center_y(7.2) + 2.6, yaw_deg=-15, scl=1.0, obs_radius=0.45, add_warm_light=True)
+          # Siapkan duplikat mesh tubuh Ghost/Cut-Away (diikat ke Armature yang sama) untuk Scene 2 & 3
+          ghost_meshes = []
+          for m in char_meshes:
+              gm = m.copy()
+              gm.data = m.data.copy()
+              gm.name = f"{m.name}_CutawayGhost"
+              gm.parent = m.parent
+              gm.matrix_parent_inverse = m.matrix_parent_inverse.copy()
+              gm.data.materials.clear()
+              gm.data.materials.append(mat_body_ghost)
+              scene.collection.objects.link(gm)
+              ghost_meshes.append(gm)
 
-          # Batu berlumut hero di pinggir jalan (Scene 2 & 3)
-          spawn_prop(tpl_rock, -0.8, road_center_y(-0.8) + 2.9, yaw_deg=35, scl=1.05, z_off=-0.1, obs_radius=1.1)
-
-          # Sebar pohon pinus, batu, pakis, rumput HANYA di luar jalur jalan & rintangan
-          pine_spots = [(-14, 7), (-11, -7), (-7, 9), (3, -9), (14, -7), (18, 6), (22, -6), (-16, -2), (5, 13), (15, 14), (-2, -13)]
-          for px, py in pine_spots:
-              if is_clear_from_road_and_obstacles(px, py, min_road_dist=3.5, self_radius=1.1):
-                  spawn_prop(tpl_pine, px, py, random.uniform(0, 360), random.uniform(0.85, 1.25), z_off=-0.1, obs_radius=0.95)
-
-          for _ in range(28):
-              rx = random.uniform(-14, 22)
-              ry = road_center_y(rx) + random.choice([-1, 1]) * random.uniform(3.2, 11.0)
-              if is_clear_from_road_and_obstacles(rx, ry, min_road_dist=2.8, self_radius=0.9):
-                  spawn_prop(tpl_rock, rx, ry, random.uniform(0, 360), random.uniform(0.55, 1.25), z_off=-0.1, obs_radius=0.8)
-
-          for _ in range(45):
-              fx = random.uniform(-12, 20)
-              fy = road_center_y(fx) + random.choice([-1, 1]) * random.uniform(2.6, 8.5)
-              if is_clear_from_road_and_obstacles(fx, fy, min_road_dist=2.5, self_radius=0.4):
-                  spawn_prop(tpl_fern, fx, fy, random.uniform(0, 360), random.uniform(0.75, 1.25), z_off=-0.04)
-
-          for _ in range(95):
-              gx = random.uniform(-12, 22)
-              gy = road_center_y(gx) + random.choice([-1, 1]) * random.uniform(2.2, 6.5)
-              if is_clear_from_road_and_obstacles(gx, gy, min_road_dist=2.15, self_radius=0.2):
-                  spawn_prop(tpl_grass, gx, gy, random.uniform(0, 360), random.uniform(0.8, 1.35), z_off=-0.02)
+          # Toggle visibilitas tubuh normal vs cut-away transparan per scene (semua mesh anak!)
+          # Scene 1 (1..120): Normal solid
+          set_hierarchy_hide_render(char_meshes, False, S1_START)
+          set_hierarchy_hide_render(ghost_meshes, True, S1_START)
+          # Scene 2 & 3 (121..552): Cut-away anatomical glass
+          set_hierarchy_hide_render(char_meshes, True, S2_START)
+          set_hierarchy_hide_render(ghost_meshes, False, S2_START)
+          # Scene 4 (553..720): Macro heart/vessels only (hide outer body)
+          set_hierarchy_hide_render(char_meshes, True, S4_START)
+          set_hierarchy_hide_render(ghost_meshes, True, S4_START)
+          # Scene 5 (721..1032): Back to normal realistic human in living room
+          set_hierarchy_hide_render(char_meshes, False, S5_START)
+          set_hierarchy_hide_render(ghost_meshes, True, S5_START)
 
           # ====================================================================
-          # 7. KARAKTER ROBLOX R15 ARTIKULASI PENUH + WAJAH DOODLE + AKSESORI
+          # 7. COLLISION AVOIDANCE SOLVER FRAME-BY-FRAME (TANGENTIAL STEERING + 0 OVERLAP)
           # ====================================================================
-          def build_roblox_character(name, skin_col, shirt_col, pants_col, hair_col, acc_col, style="boy"):
-              """
-              Membangun karakter Roblox R15 proporsional (~1.70m tinggi) dengan pivot sendi
-              yang bersih agar lengan & kaki tidak pernah menembus torso saat dianimasikan.
-              Hadap depan karakter = +Y lokal.
-              """
-              root = bpy.data.objects.new(name, None)
-              scene.collection.objects.link(root)
-
-              mat_skin  = make_stylized_mat(f"{name}_Skin",  skin_col,  roughness=0.40, coat=0.15)
-              mat_shirt = make_stylized_mat(f"{name}_Shirt", shirt_col, roughness=0.55, coat=0.10)
-              mat_pants = make_stylized_mat(f"{name}_Pants", pants_col, roughness=0.65, coat=0.05)
-              mat_hair  = make_stylized_mat(f"{name}_Hair",  hair_col,  roughness=0.45, coat=0.20)
-              mat_acc   = make_stylized_mat(f"{name}_Acc",   acc_col,   roughness=0.35, coat=0.30)
-              mat_shoe  = make_stylized_mat(f"{name}_Shoe",  (0.12, 0.12, 0.14), roughness=0.50, coat=0.25)
-              mat_eye   = make_stylized_mat(f"{name}_Eye",   (0.03, 0.03, 0.04), roughness=0.10, coat=0.90)
-              mat_white = make_stylized_mat(f"{name}_White", (0.98, 0.98, 0.98), roughness=0.15, coat=0.50)
-              mat_blush = make_stylized_mat(f"{name}_Blush", (0.95, 0.45, 0.48), roughness=0.60, coat=0.00)
-
-              def make_part(pname, parent, loc, size_xyz, mat, origin_at_top=False, bevel_w=0.022):
-                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0))
-                  obj = bpy.context.active_object
-                  obj.name = f"{name}_{pname}"
-                  obj.scale = size_xyz
-                  bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-                  if origin_at_top:
-                      for v in obj.data.vertices:
-                          v.co.z -= size_xyz[2] * 0.5
-                  obj.data.materials.append(mat)
-                  add_bevel(obj, bevel_w, 3)
-                  obj.parent = parent
-                  obj.location = loc
-                  return obj
-
-              # Pelvis pivot di tinggi pinggul (~0.74m di atas tanah)
-              pelvis = bpy.data.objects.new(f"{name}_Pelvis", None)
-              scene.collection.objects.link(pelvis)
-              pelvis.parent = root
-              pelvis.location = (0, 0, 0.74)
-
-              # Torso (lebar 0.54, tebal 0.28, tinggi 0.52) -> dari z=0 ke +0.52 relatif ke pelvis
-              torso = make_part("Torso", pelvis, (0, 0, 0.26), (0.54, 0.28, 0.52), mat_shirt, False, 0.025)
-              # Sabuk / Pinggang
-              make_part("Waist", pelvis, (0, 0, 0.04), (0.55, 0.29, 0.08), mat_pants, False, 0.015)
-
-              # Head pivot di leher (z = 0.54 relatif ke pelvis)
-              head_pivot = bpy.data.objects.new(f"{name}_HeadPivot", None)
-              scene.collection.objects.link(head_pivot)
-              head_pivot.parent = pelvis
-              head_pivot.location = (0, 0, 0.54)
-
-              bpy.ops.mesh.primitive_cylinder_add(vertices=28, radius=0.22, depth=0.40, location=(0, 0, 0.22))
-              head = bpy.context.active_object
-              head.name = f"{name}_Head"
-              head.data.materials.append(mat_skin)
-              add_bevel(head, 0.055, 4)
-              head.parent = head_pivot
-
-              # Wajah Doodle 3D Ekspresif di depan (+Y = +0.215)
-              for side, sx in [("L", -0.075), ("R", 0.075)]:
-                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.032, location=(sx, 0.212, 0.24))
-                  eye = bpy.context.active_object
-                  eye.scale = (0.85, 0.4, 1.25)
-                  eye.data.materials.append(mat_eye)
-                  eye.parent = head_pivot
-
-                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.011, location=(sx + 0.012, 0.224, 0.258))
-                  hl = bpy.context.active_object
-                  hl.data.materials.append(mat_white)
-                  hl.parent = head_pivot
-
-                  # Pipi merona doodle
-                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.028, location=(sx * 1.45, 0.205, 0.185))
-                  blush = bpy.context.active_object
-                  blush.scale = (1.2, 0.25, 0.7)
-                  blush.data.materials.append(mat_blush)
-                  blush.parent = head_pivot
-
-                  # Alis
-                  brow = make_part(f"Brow_{side}", head_pivot, (sx, 0.216, 0.30), (0.065, 0.018, 0.016), mat_hair, False, 0.005)
-
-              # Mulut senyum doodle
-              for mx, mz, rot in [(-0.032, 0.165, -0.35), (0.0, 0.155, 0.0), (0.032, 0.165, 0.35)]:
-                  sm = make_part("Smile", head_pivot, (mx, 0.216, mz), (0.038, 0.016, 0.014), mat_eye, False, 0.004)
-                  sm.rotation_euler.y = rot
-
-              # Rambut & Aksesori Karakter
-              if style == "boy":
-                  # Topi merah Roblox cap + visor + ransel
-                  make_part("CapCrown", head_pivot, (0, -0.01, 0.40), (0.45, 0.46, 0.15), mat_acc, False, 0.03)
-                  make_part("CapVisor", head_pivot, (0, 0.23, 0.34), (0.38, 0.20, 0.045), mat_acc, False, 0.015)
-                  make_part("HairBack", head_pivot, (0, -0.17, 0.26), (0.38, 0.12, 0.20), mat_hair, False, 0.02)
-                  make_part("Backpack", pelvis, (0, -0.22, 0.27), (0.38, 0.16, 0.40), mat_acc, False, 0.03)
-              elif style == "girl":
-                  # Rambut poni + dua kuncir samping
-                  make_part("HairTop", head_pivot, (0, -0.02, 0.40), (0.45, 0.46, 0.14), mat_hair, False, 0.035)
-                  make_part("HairBack", head_pivot, (0, -0.18, 0.24), (0.42, 0.14, 0.28), mat_hair, False, 0.03)
-                  for sx in [-0.25, 0.25]:
-                      make_part("Pigtail", head_pivot, (sx, -0.04, 0.24), (0.12, 0.12, 0.28), mat_hair, False, 0.03)
-                  make_part("HairClip", head_pivot, (0.14, 0.16, 0.38), (0.08, 0.04, 0.03), mat_acc, False, 0.01)
-              else:
-                  # Budi: Topi penjelajah desa + syal
-                  make_part("HatBrim", head_pivot, (0, 0, 0.36), (0.62, 0.62, 0.04), mat_acc, False, 0.015)
-                  make_part("HatTop",  head_pivot, (0, 0, 0.45), (0.42, 0.42, 0.16), mat_acc, False, 0.03)
-                  make_part("Scarf",   pelvis,     (0, 0, 0.51), (0.52, 0.32, 0.08), mat_acc, False, 0.02)
-
-              # Lengan R15 (UpperArm + ForeArm) dengan offset bahu X = ±0.405 (aman dari torso ±0.27!)
-              limbs = {"root": root, "pelvis": pelvis, "head": head_pivot}
-              for side, sx in [("L", -0.405), ("R", 0.405)]:
-                  sh = bpy.data.objects.new(f"{name}_Shoulder_{side}", None)
-                  scene.collection.objects.link(sh)
-                  sh.parent = pelvis
-                  sh.location = (sx, 0, 0.49)
-                  sh.rotation_euler.y = math.radians(-6 if side == "L" else 6)  # Sedikit A-pose agar tidak tembus torso
-
-                  u_arm = make_part(f"UpperArm_{side}", sh, (0, 0, 0), (0.21, 0.21, 0.27), mat_shirt, True, 0.02)
-                  elb = bpy.data.objects.new(f"{name}_Elbow_{side}", None)
-                  scene.collection.objects.link(elb)
-                  elb.parent = sh
-                  elb.location = (0, 0, -0.26)
-
-                  l_arm = make_part(f"LowerArm_{side}", elb, (0, 0, 0), (0.19, 0.19, 0.24), mat_skin, True, 0.02)
-                  limbs[f"sh_{side}"] = sh
-                  limbs[f"elb_{side}"] = elb
-
-              # Kaki R15 (Thigh + Shin + Shoe) dengan offset pinggul X = ±0.155 (aman satu sama lain!)
-              for side, lx in [("L", -0.155), ("R", 0.155)]:
-                  hip = bpy.data.objects.new(f"{name}_Hip_{side}", None)
-                  scene.collection.objects.link(hip)
-                  hip.parent = pelvis
-                  hip.location = (lx, 0, 0.0)
-
-                  thigh = make_part(f"Thigh_{side}", hip, (0, 0, 0), (0.24, 0.24, 0.38), mat_pants, True, 0.02)
-                  knee = bpy.data.objects.new(f"{name}_Knee_{side}", None)
-                  scene.collection.objects.link(knee)
-                  knee.parent = hip
-                  knee.location = (0, 0, -0.37)
-
-                  shin = make_part(f"Shin_{side}", knee, (0, 0, 0), (0.22, 0.22, 0.32), mat_pants, True, 0.02)
-                  shoe = make_part(f"Shoe_{side}", knee, (0, 0.03, -0.32), (0.24, 0.30, 0.10), mat_shoe, False, 0.02)
-                  limbs[f"hip_{side}"] = hip
-                  limbs[f"knee_{side}"] = knee
-
-              return limbs
-
-          raka = build_roblox_character("Raka", (0.96, 0.78, 0.62), (0.16, 0.45, 0.88), (0.22, 0.24, 0.30), (0.14, 0.10, 0.08), (0.88, 0.20, 0.18), "boy")
-          sari = build_roblox_character("Sari", (0.97, 0.81, 0.67), (0.95, 0.68, 0.16), (0.15, 0.50, 0.55), (0.18, 0.10, 0.07), (0.95, 0.35, 0.52), "girl")
-          budi = build_roblox_character("Budi", (0.88, 0.68, 0.52), (0.22, 0.55, 0.28), (0.34, 0.24, 0.16), (0.22, 0.18, 0.15), (0.78, 0.55, 0.25), "villager")
-
-          # ====================================================================
-          # 8. IKON DOODLE 3D MENGAMBANG (!, ♥, ✨) UNTUK EKSPRESI ANIMASI
-          # ====================================================================
-          def make_doodle_icon(name, kind, color, start_frame, peak_frame, end_frame, base_loc):
-              mat = make_stylized_mat(f"Mat_{name}", color, roughness=0.2, coat=0.6, emission=1.6)
-              root = bpy.data.objects.new(name, None)
-              scene.collection.objects.link(root)
-              root.location = base_loc
-
-              if kind == "exclaim":
-                  bpy.ops.mesh.primitive_cylinder_add(radius=0.045, depth=0.22, location=(0, 0, 0.16))
-                  o1 = bpy.context.active_object; o1.data.materials.append(mat); o1.parent = root
-                  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.05, location=(0, 0, 0.0))
-                  o2 = bpy.context.active_object; o2.data.materials.append(mat); o2.parent = root
-              elif kind == "heart":
-                  for sx in [-0.06, 0.06]:
-                      bpy.ops.mesh.primitive_uv_sphere_add(radius=0.075, location=(sx, 0, 0.08))
-                      s = bpy.context.active_object; s.data.materials.append(mat); s.parent = root
-                  bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12, depth=0.18, location=(0, 0, -0.02))
-                  c = bpy.context.active_object; c.rotation_euler.x = math.radians(180); c.data.materials.append(mat); c.parent = root
-              else:  # star/sparkle
-                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.09, location=(0, 0, 0))
-                  st = bpy.context.active_object; st.scale = (1.0, 0.35, 1.5); st.data.materials.append(mat); st.parent = root
-
-              # Pop-in & Pop-out animasi doodle
-              for f, scl, dz in [
-                  (max(1, start_frame - 1), 0.001, -0.1),
-                  (start_frame + 5, 1.25, 0.15),
-                  (peak_frame, 1.0, 0.30),
-                  (end_frame - 4, 1.05, 0.42),
-                  (end_frame, 0.001, 0.55)
-              ]:
-                  root.scale = (scl, scl, scl)
-                  root.location = (base_loc[0], base_loc[1], base_loc[2] + dz)
-                  root.keyframe_insert(data_path="scale", frame=f)
-                  root.keyframe_insert(data_path="location", frame=f)
-                  root.rotation_euler.z = (f - start_frame) * 0.06
-                  root.keyframe_insert(data_path="rotation_euler", frame=f)
-
-          # ====================================================================
-          # 9. RUTE GERAKAN HALUS (STRIDE-SYNCED WALK + CUSTOM ACTIONS)
-          # ====================================================================
-          def eval_track(waypoints, frame):
-              # Interpolasi posisi halus antar keyframes [(frame, x, y), ...]
+          def eval_waypoints(waypoints, frame):
               if frame <= waypoints[0][0]:
                   return waypoints[0][1], waypoints[0][2]
               if frame >= waypoints[-1][0]:
@@ -741,296 +920,513 @@ jobs:
                   f1, x1, y1 = waypoints[i + 1]
                   if f0 <= frame <= f1:
                       t = (frame - f0) / float(max(1, f1 - f0))
-                      # Smoothstep untuk akselerasi & pengereman realistis (tidak kaku!)
                       st = t * t * (3.0 - 2.0 * t)
                       return x0 + (x1 - x0) * st, y0 + (y1 - y0) * st
               return waypoints[-1][1], waypoints[-1][2]
 
-          def animate_roblox_character(rig, waypoints, default_yaw_deg=0.0, custom_pose_fn=None):
+          def solve_collision_free_trajectory(raw_waypoints, actor_radius=0.34, safety_buffer=0.14, exempt_frames=None):
               """
-              Menganimasikan setiap frame secara akurat:
-              - Tidak pernah menembus tanah
-              - Ayunan kaki sinkron dengan kecepatan jalan (ZERO foot-sliding!)
-              - Badan memutar halus ke arah jalan
+              Solver penghindar tabrakan dinamis frame-by-frame:
+              - Memeriksa setiap rintangan statis di OBSTACLES
+              - Jika jarak < actor_radius + obs.r + safety_buffer, belokkan/geser posisi
+                secara tangensial (sidestep steering) + dorongan radial halus
+              - Terapkan 2-pass smoothing agar jalur berjalan organik tanpa patah-patah
               """
-              root = rig["root"]
-              pelvis = rig["pelvis"]
-              phase = 0.0
-              prev_x, prev_y = eval_track(waypoints, 1)
-              last_yaw = math.radians(default_yaw_deg)
-              positions = []
-
+              exempt = exempt_frames or set()
+              pts = []
               for f in range(1, TOTAL_FRAMES + 1):
-                  x, y = eval_track(waypoints, f)
-                  dx, dy = x - prev_x, y - prev_y
-                  step_dist = math.hypot(dx, dy)
-                  prev_x, prev_y = x, y
-                  positions.append((f, x, y))
+                  x, y = eval_waypoints(raw_waypoints, f)
+                  pts.append([x, y])
 
-                  # Arah hadap karakter (+Y lokal adalah depan, jadi atan2(dy, dx) - pi/2)
-                  if step_dist > 0.004:
-                      target_yaw = math.atan2(dy, dx) - math.pi * 0.5
-                      # Interpolasi sudut terpendek agar tidak berputar 360 derajat mendadak
-                      diff = (target_yaw - last_yaw + math.pi) % (2 * math.pi) - math.pi
-                      last_yaw += diff * 0.25
+              # Iterative tangential steering & repulsion
+              for _ in range(14):
+                  for idx in range(TOTAL_FRAMES):
+                      f = idx + 1
+                      if f in exempt:
+                          continue
+                      x, y = pts[idx]
+                      prev_x, prev_y = pts[max(0, idx - 1)]
+                      vx, vy = x - prev_x, y - prev_y
+                      v_len = math.hypot(vx, vy)
+                      if v_len > 1e-5:
+                          tx, ty = -vy / v_len, vx / v_len  # arah tangensial
+                      else:
+                          tx, ty = 1.0, 0.0
 
-                  z = terrain_z(x, y)
-                  root.location = (x, y, z)
-                  root.rotation_euler = (0.0, 0.0, last_yaw)
-                  root.keyframe_insert(data_path="location", frame=f)
-                  root.keyframe_insert(data_path="rotation_euler", frame=f)
+                      for obs in OBSTACLES:
+                          dx = x - obs["x"]
+                          dy = y - obs["y"]
+                          dist = math.hypot(dx, dy)
+                          min_dist = actor_radius + obs["r"] + safety_buffer
+                          if dist < min_dist:
+                              overlap = min_dist - dist
+                              if dist < 1e-5:
+                                  nx, ny = 1.0, 0.0
+                              else:
+                                  nx, ny = dx / dist, dy / dist
+                              # Tentukan sisi tangensial yang searah dengan normal
+                              side = 1.0 if (nx * tx + ny * ty) >= 0 else -1.0
+                              x += (nx * 0.85 + side * tx * 0.35) * overlap
+                              y += (ny * 0.85 + side * ty * 0.35) * overlap
+                      pts[idx][0] = x
+                      pts[idx][1] = y
 
-                  # Sinkronisasi langkah kaki dengan jarak tempuh nyata (stride_length ~ 0.65m per step)
-                  walk_blend = min(1.0, step_dist / 0.045)
-                  if step_dist > 0.002:
-                      phase += (step_dist / 0.35) * math.pi
+                  # Temporal smoothing agar gerakan sidestep halus seperti manusia nyata
+                  smoothed = [p[:] for p in pts]
+                  for idx in range(1, TOTAL_FRAMES - 1):
+                      if (idx + 1) in exempt:
+                          continue
+                      smoothed[idx][0] = 0.25 * pts[idx - 1][0] + 0.50 * pts[idx][0] + 0.25 * pts[idx + 1][0]
+                      smoothed[idx][1] = 0.25 * pts[idx - 1][1] + 0.50 * pts[idx][1] + 0.25 * pts[idx + 1][1]
+                  pts = smoothed
 
-                  swing = math.sin(phase) * walk_blend
-                  hop = abs(math.sin(phase)) * 0.032 * walk_blend
-                  idle_breath = math.sin(f * 0.12) * 0.008 * (1.0 - walk_blend)
+              # Hard final projection pass untuk menjamin 0 overlap absolut
+              for idx in range(TOTAL_FRAMES):
+                  if (idx + 1) in exempt:
+                      continue
+                  x, y = pts[idx]
+                  for _ in range(6):
+                      for obs in OBSTACLES:
+                          dx = x - obs["x"]
+                          dy = y - obs["y"]
+                          dist = math.hypot(dx, dy)
+                          min_dist = actor_radius + obs["r"] + 0.06
+                          if dist < min_dist:
+                              nx, ny = (1.0, 0.0) if dist < 1e-5 else (dx / dist, dy / dist)
+                              x = obs["x"] + nx * min_dist
+                              y = obs["y"] + ny * min_dist
+                  pts[idx] = [x, y]
+              return pts
 
-                  pelvis.location = (0.0, 0.0, 0.74 + hop + idle_breath)
-                  pelvis.rotation_euler = (math.radians(4.0 * walk_blend), 0.0, math.radians(5.0 * swing))
-                  pelvis.keyframe_insert(data_path="location", frame=f)
-                  pelvis.keyframe_insert(data_path="rotation_euler", frame=f)
-
-                  # Kaki L & R + Lutut
-                  rig["hip_L"].rotation_euler = (math.radians(32.0 * swing), 0.0, 0.0)
-                  rig["hip_R"].rotation_euler = (math.radians(-32.0 * swing), 0.0, 0.0)
-                  rig["knee_L"].rotation_euler = (math.radians(-max(0.0, -math.sin(phase)) * 36.0 * walk_blend), 0.0, 0.0)
-                  rig["knee_R"].rotation_euler = (math.radians(-max(0.0,  math.sin(phase)) * 36.0 * walk_blend), 0.0, 0.0)
-
-                  # Lengan & Siku alami
-                  rig["sh_L"].rotation_euler = (math.radians(-22.0 * swing), math.radians(-6.0), 0.0)
-                  rig["sh_R"].rotation_euler = (math.radians( 22.0 * swing), math.radians( 6.0), 0.0)
-                  rig["elb_L"].rotation_euler = (math.radians(16.0 * walk_blend + 8.0), 0.0, 0.0)
-                  rig["elb_R"].rotation_euler = (math.radians(16.0 * walk_blend + 8.0), 0.0, 0.0)
-                  rig["head"].rotation_euler = (0.0, 0.0, 0.0)
-
-                  # Pose tambahan per adegan (melambai, menoleh, menyapa rubah)
-                  if custom_pose_fn:
-                      custom_pose_fn(rig, f, walk_blend)
-
-                  for k in ["hip_L", "hip_R", "knee_L", "knee_R", "sh_L", "sh_R", "elb_L", "elb_R", "head"]:
-                      rig[k].keyframe_insert(data_path="rotation_euler", frame=f)
-
-              return positions
-
-          # Rute 1: Raka jalan di jalan desa -> bertemu Sari (f 120) -> jeda menyapa rubah (f 120..180) -> jalan bareng menuju rumah (f 181..300)
-          raka_waypoints = [
-              (1,   -7.5, road_center_y(-7.5) - 0.55),
-              (115, -1.6, road_center_y(-1.6) - 0.55),
-              (182, -1.6, road_center_y(-1.6) - 0.55),
-              (295,  6.2, road_center_y(6.2)  - 0.55),
-              (300,  6.2, road_center_y(6.2)  - 0.55),
+          # Rute karakter utama:
+          # - Frame 1..60: Duduk di depan ArmChair (-0.25, -0.15)
+          # - Frame 61..120: Berdiri cepat ke (-0.25, 0.45), sedikit goyah pusing
+          # - Frame 121..720: Tetap berdiri di (-0.25, 0.45) untuk visualisasi X-Ray / cut-away medis
+          # - Frame 721..790: Menarik napas & stabil kembali
+          # - Frame 791..1000: Berjalan pelan melewati ruang tamu menuju (1.10, 3.25) — solver otomatis sidestep menghindari SideBenchTable!
+          raw_human_waypoints = [
+              (1,    -0.25,  0.18),
+              (58,   -0.25,  0.18),
+              (96,   -0.25,  0.48),
+              (790,  -0.25,  0.48),
+              (900,   0.45,  1.85),
+              (995,   0.25,  3.15),
+              (1032,  0.25,  3.15),
           ]
+          # Exempt saat duduk tepat di kursi (1..70) dari obstacle ArmChair saja, tetapi kita cek posisi berdiri & berjalan
+          human_track = solve_collision_free_trajectory(raw_human_waypoints, actor_radius=0.34, safety_buffer=0.16, exempt_frames=set(range(1, 75)))
 
-          # Rute 2: Sari berdiri menunggu di pinggir jalan (f 1..180, melambai & sapa rubah) -> jalan bareng Raka (f 181..300)
-          sari_waypoints = [
-              (1,   -0.4, road_center_y(-0.4) + 0.65),
-              (182, -0.4, road_center_y(-0.4) + 0.65),
-              (295,  7.0, road_center_y(7.0)  + 0.65),
-              (300,  7.0, road_center_y(7.0)  + 0.65),
-          ]
-
-          # Rute 3: Budi berdiri ramah di dekat bangku taman & lentera
-          budi_waypoints = [
-              (1,   4.8, road_center_y(4.8) + 2.05),
-              (300, 4.8, road_center_y(4.8) + 2.05),
-          ]
-
-          def raka_custom_pose(rig, f, wb):
-              # Frame 90-125: Raka mengangkat tangan kanan membalas lambaian Sari
-              if 90 <= f <= 125:
-                  t = math.sin(((f - 90) / 35.0) * math.pi)
-                  rig["sh_R"].rotation_euler.x += math.radians(115.0 * t)
-                  rig["elb_R"].rotation_euler.x = math.radians(25.0 + 35.0 * math.sin(f * 0.45) * t)
-              # Frame 130-175: Raka menunduk ramah melihat rubah
-              if 130 <= f <= 175:
-                  t = math.sin(((f - 130) / 45.0) * math.pi)
-                  rig["head"].rotation_euler = (math.radians(-18.0 * t), 0.0, math.radians(-18.0 * t))
-
-          def sari_custom_pose(rig, f, wb):
-              # Scene 2 (70..118): Sari menoleh ke arah Raka (-X) & melambai ceria!
-              if 65 <= f <= 122:
-                  t = math.sin(((f - 65) / 57.0) * math.pi)
-                  rig["root"].rotation_euler.z = math.radians(110.0)  # Hadap ke kiri arah Raka datang
-                  rig["head"].rotation_euler = (math.radians(6.0 * t), 0.0, math.radians(12.0 * t))
-                  rig["sh_R"].rotation_euler = (math.radians(145.0 * t), math.radians(18.0 * t), 0.0)
-                  rig["elb_R"].rotation_euler = (math.radians(20.0 + 38.0 * math.sin(f * 0.55) * t), 0.0, 0.0)
-              # Scene 3 (125..180): Sari berbalik hadap rubah & membungkuk lembut menyapa
-              elif 123 <= f <= 180:
-                  t = math.sin(((f - 123) / 57.0) * math.pi)
-                  rig["root"].rotation_euler.z = math.radians(150.0)
-                  rig["pelvis"].rotation_euler.x = math.radians(-16.0 * t)
-                  rig["head"].rotation_euler = (math.radians(-16.0 * t), 0.0, 0.0)
-                  rig["sh_L"].rotation_euler = (math.radians(55.0 * t), math.radians(-8.0), 0.0)
-                  rig["elb_L"].rotation_euler = (math.radians(22.0 * t), 0.0, 0.0)
-
-          def budi_custom_pose(rig, f, wb):
-              rig["root"].rotation_euler.z = math.radians(185.0)  # Hadap ke jalan
-              # Scene 4 (185..245): Budi mengangguk & melambai saat Raka & Sari lewat
-              if 185 <= f <= 245:
-                  t = math.sin(((f - 185) / 60.0) * math.pi)
-                  rig["head"].rotation_euler = (math.radians(-10.0 * math.sin(f * 0.25) * t), 0.0, 0.0)
-                  rig["sh_R"].rotation_euler = (math.radians(135.0 * t), math.radians(12.0), 0.0)
-                  rig["elb_R"].rotation_euler = (math.radians(25.0 + 30.0 * math.sin(f * 0.5) * t), 0.0, 0.0)
-
-          pos_raka = animate_roblox_character(raka, raka_waypoints, default_yaw_deg=-90, custom_pose_fn=raka_custom_pose)
-          pos_sari = animate_roblox_character(sari, sari_waypoints, default_yaw_deg=110, custom_pose_fn=sari_custom_pose)
-          pos_budi = animate_roblox_character(budi, budi_waypoints, default_yaw_deg=185, custom_pose_fn=budi_custom_pose)
-
-          # Ikon Doodle 3D Pop-up!
-          make_doodle_icon("Doodle_Exclaim", "exclaim", (1.0, 0.85, 0.15), 72, 95, 118, (-0.4, road_center_y(-0.4) + 0.65, terrain_z(-0.4, 0) + 1.95))
-          make_doodle_icon("Doodle_Heart",   "heart",   (1.0, 0.25, 0.38), 135, 158, 178, (-0.9, road_center_y(-0.9) - 0.15, terrain_z(-0.9, 0) + 1.35))
-          make_doodle_icon("Doodle_Star",    "star",    (1.0, 0.92, 0.30), 255, 278, 298, ( 6.6, road_center_y(6.6), terrain_z(6.6, 0) + 2.05))
+          # Audit tabrakan 1032 frame (memastikan 0 overlap saat berdiri & berjalan)
+          collision_count = 0
+          for f_idx in range(75, TOTAL_FRAMES):
+              hx, hy = human_track[f_idx]
+              for obs in OBSTACLES:
+                  d = math.hypot(hx - obs["x"], hy - obs["y"])
+                  if d < (0.34 + obs["r"]):
+                      collision_count += 1
+                      if collision_count <= 5:
+                          print(f"[COLLISION-WARN] Frame {f_idx+1}: Human vs {obs['name']} dist={d:.3f}m")
+          print(f"[COLLISION AUDIT] Completed {TOTAL_FRAMES} frames | Active motion overlaps = {collision_count}")
 
           # ====================================================================
-          # 10. ANIMASI HEWAN NYATA (FOX & STORK) ANTI-SLIDING & ANTI-TEMBUS
+          # 8. ANIMASI NATURAL MIXAMO (NLA CROSSFADE IDLE/WALK + GERAKAN SEKUNDER)
           # ====================================================================
-          def set_action_loop(objs, acts, preferred_kw):
-              chosen = None
-              for kw in preferred_kw:
-                  for a in acts:
-                      if kw in a.name.lower():
-                          chosen = a
-                          break
-                  if chosen:
-                      break
-              if not chosen and acts:
-                  chosen = acts[0]
-              for o in objs:
-                  ad = o.animation_data
-                  if ad:
-                      if ad.nla_tracks and chosen:
-                          for tr in list(ad.nla_tracks):
-                              ad.nla_tracks.remove(tr)
-                      if chosen and o.type == 'ARMATURE':
-                          try:
-                              ad.action = chosen
-                              if hasattr(ad, "action_slot") and hasattr(chosen, "slots") and len(chosen.slots) > 0:
-                                  ad.action_slot = chosen.slots[0]
-                          except Exception:
-                              pass
-                      if ad.action:
-                          try:
-                              for fc in ad.action.fcurves:
-                                  if not any(m.type == 'CYCLES' for m in fc.modifiers):
-                                      fc.modifiers.new(type='CYCLES')
-                          except Exception:
-                              pass
-                  if o.type == 'MESH' and o.data and o.data.shape_keys and o.data.shape_keys.animation_data:
-                      sad = o.data.shape_keys.animation_data
-                      if sad.action:
-                          try:
-                              for fc in sad.action.fcurves:
-                                  if not any(m.type == 'CYCLES' for m in fc.modifiers):
-                                      fc.modifiers.new(type='CYCLES')
-                          except Exception:
-                              pass
+          def setup_mixamo_nla_and_root_motion(arm_obj, root_obj, track_pts):
+              if arm_obj is None:
+                  return
+              # Pilih aksi Idle dan Walk dari klip Mixamo asli yang diimpor
+              idle_act = next((a for a in char_acts if "idle" in a.name.lower()), None)
+              walk_act = next((a for a in char_acts if "walk" in a.name.lower()), None)
+              if idle_act is None and char_acts:
+                  idle_act = char_acts[0]
+              if walk_act is None:
+                  walk_act = idle_act
 
-          fox_path = os.path.join(ASSETS_DIR, "glb", "fox.glb")
-          pos_fox = []
-          if os.path.exists(fox_path):
-              f_objs, f_acts = import_gltf_group(fox_path)
-              fox_root = bpy.data.objects.new("FoxCompanion", None)
-              scene.collection.objects.link(fox_root)
-              for o in f_objs:
-                  if o.parent is None:
-                      o.parent = fox_root
-              bpy.context.view_layer.update()
-              mn, mx = get_bbox(f_objs)
-              s = 0.50 / max(0.001, mx.z - mn.z)
-              fox_root.scale = (s, s, s)
-              bpy.context.view_layer.update()
-              mn, _ = get_bbox(f_objs)
-              z_off = -mn.z
-              set_action_loop(f_objs, f_acts, ["walk", "run", "survey"])
+              if not arm_obj.animation_data:
+                  arm_obj.animation_data_create()
+              ad = arm_obj.animation_data
+              ad.action = None
+              for tr in list(ad.nla_tracks):
+                  ad.nla_tracks.remove(tr)
 
-              fox_waypoints = [
-                  (1,   -2.2, road_center_y(-2.2) - 2.3),
-                  (115, -1.6, road_center_y(-1.6) - 1.6),
-                  (145, -1.1, road_center_y(-1.1) - 0.8),
-                  (182, -1.1, road_center_y(-1.1) - 0.8),
-                  (295,  5.6, road_center_y(5.6)  - 1.35),
-                  (300,  5.6, road_center_y(5.6)  - 1.35),
-              ]
-              last_fyaw = 0.0
-              px, py = eval_track(fox_waypoints, 1)
+              # NLA Track 1: Idle (Frame 1..805 + 985..1032)
+              if idle_act:
+                  tr_idle = ad.nla_tracks.new()
+                  tr_idle.name = "Mixamo_Idle"
+                  st1 = tr_idle.strips.new("Idle_StandSit", 1, idle_act)
+                  st1.action_frame_start = idle_act.frame_range[0]
+                  st1.action_frame_end = idle_act.frame_range[1]
+                  st1.repeat = max(1.0, 820.0 / max(1.0, idle_act.frame_range[1] - idle_act.frame_range[0]))
+                  st1.blend_out = 16.0
+
+                  st2 = tr_idle.strips.new("Idle_End", 985, idle_act)
+                  st2.repeat = max(1.0, 60.0 / max(1.0, idle_act.frame_range[1] - idle_act.frame_range[0]))
+                  st2.blend_in = 18.0
+
+              # NLA Track 2: Walk (Frame 790..1000) dengan crossfade halus & stride sync
+              if walk_act:
+                  tr_walk = ad.nla_tracks.new()
+                  tr_walk.name = "Mixamo_Walk"
+                  st_w = tr_walk.strips.new("Walk_Recovery", 790, walk_act)
+                  clip_len = max(1.0, walk_act.frame_range[1] - walk_act.frame_range[0])
+                  # Hitung total jarak tempuh berjalan (790..995) untuk sinkronisasi kecepatan stride (zero foot-sliding)
+                  walk_dist = sum(
+                      math.hypot(track_pts[i][0] - track_pts[i - 1][0], track_pts[i][1] - track_pts[i - 1][1])
+                      for i in range(790, 995)
+                  )
+                  stride_per_cycle = 1.28  # meter per siklus langkah manusia dewasa
+                  desired_cycles = max(1.0, walk_dist / stride_per_cycle)
+                  st_w.repeat = desired_cycles
+                  st_w.scale = (205.0) / max(1.0, desired_cycles * clip_len)
+                  st_w.blend_in = 16.0
+                  st_w.blend_out = 18.0
+
+              # Animasikan root posisi + duduk-ke-berdiri + goyangan pusing + orientasi halus
+              last_yaw = 0.0
               for f in range(1, TOTAL_FRAMES + 1):
-                  x, y = eval_track(fox_waypoints, f)
+                  x, y = track_pts[f - 1]
+                  px, py = track_pts[max(0, f - 2)]
                   dx, dy = x - px, y - py
-                  px, py = x, y
-                  pos_fox.append((f, x, y))
-                  if math.hypot(dx, dy) > 0.003:
-                      tyaw = math.atan2(dy, dx) - math.pi * 0.5
-                      diff = (tyaw - last_fyaw + math.pi) % (2 * math.pi) - math.pi
-                      last_fyaw += diff * 0.2
-                  elif 145 <= f <= 182:
-                      tyaw = math.atan2(pos_sari[f-1][2] - y, pos_sari[f-1][1] - x) - math.pi * 0.5
-                      diff = (tyaw - last_fyaw + math.pi) % (2 * math.pi) - math.pi
-                      last_fyaw += diff * 0.2
-                  fox_root.location = (x, y, terrain_z(x, y) + z_off)
-                  fox_root.rotation_euler = (0.0, 0.0, last_fyaw)
-                  fox_root.keyframe_insert(data_path="location", frame=f)
-                  fox_root.keyframe_insert(data_path="rotation_euler", frame=f)
+                  step_d = math.hypot(dx, dy)
 
-          stork_path = os.path.join(ASSETS_DIR, "glb", "stork.glb")
-          if os.path.exists(stork_path):
-              s_objs, s_acts = import_gltf_group(stork_path)
-              stork_root = bpy.data.objects.new("FlyingStork", None)
-              scene.collection.objects.link(stork_root)
-              for o in s_objs:
-                  if o.parent is None:
-                      o.parent = stork_root
-              bpy.context.view_layer.update()
-              mn, mx = get_bbox(s_objs)
-              s = 0.85 / max(0.001, mx.z - mn.z)
-              stork_root.scale = (s, s, s)
-              set_action_loop(s_objs, s_acts, ["stork", "fly"])
-              stork_root.location = (10.0, -5.0, 9.5)
-              stork_root.rotation_euler.z = math.radians(125)
-              stork_root.keyframe_insert(data_path="location", frame=1)
-              stork_root.location = (-8.0, 7.0, 10.5)
-              stork_root.keyframe_insert(data_path="location", frame=TOTAL_FRAMES)
+                  if f >= 790 and step_d > 0.0025:
+                      target_yaw = math.atan2(dy, dx) - math.pi * 0.5
+                      diff = (target_yaw - last_yaw + math.pi) % (2.0 * math.pi) - math.pi
+                      last_yaw += diff * 0.18
+                  else:
+                      last_yaw = 0.0  # Menghadap ke +Y (ke dalam ruang tamu / kamera)
 
-          # ====================================================================
-          # 11. AUDIT ANTI-TABRAKAN 300 FRAME (VERIFIKASI OTOMATIS!)
-          # ====================================================================
-          def verify_zero_collisions():
-              all_tracks = [("Raka", pos_raka, 0.42), ("Sari", pos_sari, 0.42), ("Budi", pos_budi, 0.42)]
-              if pos_fox:
-                  all_tracks.append(("Fox", pos_fox, 0.30))
-              warnings = 0
-              for f_idx in range(TOTAL_FRAMES):
-                  # Cek antar karakter
-                  for i in range(len(all_tracks)):
-                      for j in range(i + 1, len(all_tracks)):
-                          n1, tr1, r1 = all_tracks[i]
-                          n2, tr2, r2 = all_tracks[j]
-                          d = math.hypot(tr1[f_idx][1] - tr2[f_idx][1], tr1[f_idx][2] - tr2[f_idx][2])
-                          if d < (r1 + r2):
-                              warnings += 1
-                              if warnings <= 5:
-                                  print(f"[WARN] Frame {f_idx+1}: {n1} & {n2} dekat ({d:.2f}m)")
-                  # Cek terhadap bangunan, pohon, batu, bangku
-                  for cname, tr, cr in all_tracks:
-                      cx, cy = tr[f_idx][1], tr[f_idx][2]
-                      for oname, ox, oy, orad in OBSTACLES:
-                          d = math.hypot(cx - ox, cy - oy)
-                          if d < (cr + orad):
-                              warnings += 1
-                              if warnings <= 5:
-                                  print(f"[WARN] Frame {f_idx+1}: {cname} menyentuh {oname} ({d:.2f}m)")
-              print(f"[COLLISION CHECK] Selesai 300 frame: total peringatan tabrakan = {warnings}")
+                  # Transisi ketinggian duduk (Frame 1..58: -0.40m di kursi) -> berdiri cepat (Frame 58..92)
+                  if f <= 58:
+                      sit_dz = -0.38
+                      pitch_lean = math.radians(6.0)
+                      sway_roll = 0.0
+                  elif f <= 92:
+                      t = (f - 58) / 34.0
+                      st = t * t * (3.0 - 2.0 * t)
+                      sit_dz = -0.38 * (1.0 - st)
+                      # Condong ke depan saat mendorong tubuh berdiri lalu tegak
+                      pitch_lean = math.radians(14.0 * math.sin(t * math.pi))
+                      sway_roll = 0.0
+                  elif 92 < f <= 120:
+                      # Sedikit goyangan pusing (light-headedness) setelah berdiri terlalu cepat
+                      t = (f - 92) / 28.0
+                      sit_dz = 0.0
+                      pitch_lean = math.radians(-3.5 * math.sin(t * math.pi))
+                      sway_roll = math.radians(3.8 * math.sin(t * math.pi * 2.0))
+                  else:
+                      sit_dz = 0.0
+                      pitch_lean = 0.0
+                      sway_roll = 0.0
 
-          verify_zero_collisions()
+                  root_obj.location = (x, y, terrain_z(x, y) + CHAR_GROUND_Z_OFFSET + sit_dz)
+                  root_obj.rotation_euler = (pitch_lean, sway_roll, last_yaw)
+                  root_obj.keyframe_insert(data_path="location", frame=f)
+                  root_obj.keyframe_insert(data_path="rotation_euler", frame=f)
+
+          setup_mixamo_nla_and_root_motion(char_arm, char_root, human_track)
 
           # ====================================================================
-          # 12. SETUP 5 KAMERA 9:16 VERTIKAL (1080x1920) VIA TIMELINE MARKERS
+          # 9. SISTEM ANATOMI 3D MEDIS: ORGAN ASLI (HEART & BRAIN) + VASKULAR + RBC
           # ====================================================================
-          def add_scene_camera(name, start_f, end_f, cam_loc_start, cam_loc_end, tgt_start, tgt_end, lens=35.0, fstop=4.0, dof_dist=6.0):
-              bpy.ops.object.camera_add(location=cam_loc_start)
+          anatomy_root = bpy.data.objects.new("MedicalAnatomySystem", None)
+          scene.collection.objects.link(anatomy_root)
+          # Posisi anatomi selaras dengan posisi karakter berdiri (-0.25, 0.48, 0.0)
+          ANAT_X, ANAT_Y = -0.25, 0.48
+          anatomy_root.location = (ANAT_X, ANAT_Y, 0.0)
+
+          def load_organ_asset(repo_keywords, cached_name, fallback_builder, target_size, loc, parent_obj, mat_override):
+              # 1. Cek assets/ repo pengguna dulu
+              chosen = None
+              if os.path.isdir(REPO_ASSETS_DIR):
+                  for fn in sorted(os.listdir(REPO_ASSETS_DIR)):
+                      if fn.lower().endswith((".glb", ".gltf", ".fbx")) and any(k in fn.lower() for k in repo_keywords):
+                          chosen = os.path.join(REPO_ASSETS_DIR, fn)
+                          break
+              # 2. Cek cache unduhan OrganUI
+              if not chosen:
+                  p = os.path.join(ASSETS_DIR, "glb", cached_name)
+                  if os.path.exists(p) and os.path.getsize(p) > 0:
+                      chosen = p
+
+              organ_holder = bpy.data.objects.new(f"Organ_{cached_name}", None)
+              scene.collection.objects.link(organ_holder)
+              organ_holder.parent = parent_obj
+              organ_holder.location = loc
+
+              if chosen:
+                  print(f"[ORGAN] Importing real anatomical GLB: {chosen}")
+                  objs, _ = import_model_group(chosen)
+                  for o in objs:
+                      if o.parent is None:
+                          o.parent = organ_holder
+                  bpy.context.view_layer.update()
+                  mn, mx = get_evaluated_bbox(objs)
+                  max_dim = max(0.001, mx.x - mn.x, mx.y - mn.y, mx.z - mn.z)
+                  s = target_size / max_dim
+                  organ_holder.scale = (s, s, s)
+                  bpy.context.view_layer.update()
+                  mn, mx = get_evaluated_bbox(objs)
+                  center = (mn + mx) * 0.5
+                  for o in objs:
+                      if o.parent == organ_holder:
+                          o.location -= (center - organ_holder.matrix_world.translation) / s
+                  enhance_imported_materials(objs, wetness_coat=0.78, sss_weight=0.52)
+                  return organ_holder, objs
+              else:
+                  print(f"[ORGAN-FALLBACK] Building high-res organic sculpted mesh for {cached_name}")
+                  objs = fallback_builder(organ_holder, target_size, mat_override)
+                  return organ_holder, objs
+
+          def build_sculpted_heart_fallback(parent_obj, size, mat):
+              # Fallback organik berdetail tinggi jika OrganUI offline (subdivided displaced ventricles + aortic arch)
+              bm = bmesh.new()
+              bmesh.ops.create_icosphere(bm, subdivisions=4, radius=size * 0.45)
+              for v in bm.verts:
+                  x, y, z = v.co.x, v.co.y, v.co.z
+                  # Bentuk kerucut apeks jantung manusia miring ke kiri bawah
+                  taper = 1.0 - max(0.0, -z / (size * 0.55)) * 0.42
+                  v.co.x = x * taper * 0.88 + (-0.08 * size if z < 0 else 0.0)
+                  v.co.y = y * taper * 0.76
+                  v.co.z = z * 1.18
+                  # Sulkus interventrikular organik
+                  groove = math.exp(-((x / (size * 0.12)) ** 2)) * 0.04 * size
+                  v.co.y -= groove * (1.0 if y > 0 else -1.0)
+              mesh = bpy.data.meshes.new("SculptedHeartMesh")
+              bm.to_mesh(mesh)
+              bm.free()
+              obj = bpy.data.objects.new("SculptedHeart", mesh)
+              scene.collection.objects.link(obj)
+              obj.data.materials.append(mat)
+              obj.parent = parent_obj
+              bpy.context.view_layer.objects.active = obj
+              bpy.ops.object.shade_smooth()
+              return [obj]
+
+          def build_sculpted_brain_fallback(parent_obj, size, mat):
+              bm = bmesh.new()
+              bmesh.ops.create_icosphere(bm, subdivisions=4, radius=size * 0.48)
+              for v in bm.verts:
+                  x, y, z = v.co.x, v.co.y, v.co.z
+                  # Hemisfer kiri & kanan dengan fisura longitudinal + lipatan gyri/sulci
+                  fissure = math.exp(-((x / (size * 0.06)) ** 2)) * 0.09 * size
+                  gyri = (math.sin(x * 85.0) * math.cos(y * 78.0) + math.sin(z * 90.0)) * 0.012 * size
+                  v.co.x = x * 0.92
+                  v.co.y = y * 1.16
+                  v.co.z = (z * 0.86) - (fissure if z > 0 else 0.0) + gyri
+              mesh = bpy.data.meshes.new("SculptedBrainMesh")
+              bm.to_mesh(mesh)
+              bm.free()
+              obj = bpy.data.objects.new("SculptedBrain", mesh)
+              scene.collection.objects.link(obj)
+              obj.data.materials.append(mat)
+              obj.parent = parent_obj
+              bpy.context.view_layer.objects.active = obj
+              bpy.ops.object.shade_smooth()
+              return [obj]
+
+          # Muat Jantung 3D Asli (di rongga dada z=1.28m) & Otak 3D Asli (di kepala z=1.60m)
+          heart_holder, heart_objs = load_organ_asset(
+              ["heart", "jantung"], "heart.glb", build_sculpted_heart_fallback,
+              0.17, (-0.03, 0.02, 1.27), anatomy_root, mat_heart_organ
+          )
+          brain_holder, brain_objs = load_organ_asset(
+              ["brain", "otak"], "brain.glb", build_sculpted_brain_fallback,
+              0.19, (0.0, 0.0, 1.61), anatomy_root, mat_brain_organ
+          )
+
+          # Animasikan detak jantung realistis (68 BPM normal -> 118 BPM kompensasi di Scene 4!)
+          base_heart_scale = heart_holder.scale.copy()
+          heart_phase = 0.0
+          for f in range(1, TOTAL_FRAMES + 1):
+              if f < S4_START:
+                  bpm = 68.0
+              elif f <= S4_END:
+                  t = min(1.0, (f - S4_START) / 48.0)
+                  bpm = 68.0 + 52.0 * t  # Meningkat ke ~120 BPM saat otak merespons
+              else:
+                  t = min(1.0, (f - S5_START) / 96.0)
+                  bpm = 120.0 - 48.0 * t  # Kembali stabil ~72 BPM
+              heart_phase += (bpm / 60.0) * (2.0 * math.pi / FPS)
+              # Profil sistolik ganda ("lub-dub")
+              lub = max(0.0, math.sin(heart_phase)) ** 4
+              dub = max(0.0, math.sin(heart_phase - 0.85)) ** 6 * 0.55
+              pulse = 1.0 + 0.085 * (lub + dub)
+              heart_holder.scale = (base_heart_scale.x * pulse, base_heart_scale.y * pulse, base_heart_scale.z * (1.0 + 0.05 * (lub + dub)))
+              heart_holder.keyframe_insert(data_path="scale", frame=f)
+
+          # Bangun Jaringan Pembuluh Darah Vaskular (Arteri & Vena) via NURBS Curves Beresolusi Tinggi
+          vessel_curves = []
+          def create_vascular_tube(name, points, base_radius, mat, constrict_in_s4=True):
+              c_data = bpy.data.curves.new(name, type='CURVE')
+              c_data.dimensions = '3D'
+              c_data.resolution_u = 16
+              c_data.bevel_depth = base_radius
+              c_data.bevel_resolution = 6
+              c_data.use_fill_caps = True
+              spline = c_data.splines.new('POLY')
+              spline.points.add(len(points) - 1)
+              for i, pt in enumerate(points):
+                  spline.points[i].co = (pt[0], pt[1], pt[2], 1.0)
+              obj = bpy.data.objects.new(name, c_data)
+              scene.collection.objects.link(obj)
+              obj.data.materials.append(mat)
+              obj.parent = anatomy_root
+              vessel_curves.append(obj)
+
+              # Vasokonstriksi nyata di Scene 4 (pembuluh menyempit 34% untuk menaikkan tekanan darah!)
+              if constrict_in_s4:
+                  c_data.bevel_depth = base_radius
+                  c_data.keyframe_insert(data_path="bevel_depth", frame=S1_START)
+                  c_data.bevel_depth = base_radius
+                  c_data.keyframe_insert(data_path="bevel_depth", frame=S4_START + 12)
+                  c_data.bevel_depth = base_radius * 0.66
+                  c_data.keyframe_insert(data_path="bevel_depth", frame=S4_START + 72)
+                  c_data.bevel_depth = base_radius * 0.68
+                  c_data.keyframe_insert(data_path="bevel_depth", frame=S4_END)
+                  c_data.bevel_depth = base_radius * 0.96
+                  c_data.keyframe_insert(data_path="bevel_depth", frame=S5_START + 90)
+              return obj, points
+
+          # Jalur Arteri Utama (Aorta -> Karotis ke Otak, dan Aorta Abdominalis -> Arteri Femoralis Kiri/Kanan)
+          carotid_L_pts = [(-0.02, 0.01, 1.32), (-0.04, 0.01, 1.44), (-0.045, 0.00, 1.54), (-0.04, 0.01, 1.60)]
+          carotid_R_pts = [( 0.01, 0.01, 1.32), ( 0.04, 0.01, 1.44), ( 0.045, 0.00, 1.54), ( 0.04, 0.01, 1.60)]
+          aorta_leg_L   = [(-0.02, 0.01, 1.29), (-0.01, 0.00, 1.12), (-0.02, 0.00, 0.94), (-0.09, 0.01, 0.78), (-0.11, 0.01, 0.50), (-0.11, 0.00, 0.14)]
+          aorta_leg_R   = [(-0.01, 0.00, 0.94), ( 0.09, 0.01, 0.78), ( 0.11, 0.01, 0.50), ( 0.11, 0.00, 0.14)]
+          vena_leg_L    = [(-0.13, -0.01, 0.12), (-0.13, -0.01, 0.48), (-0.11, -0.01, 0.78), (0.02, -0.01, 0.95), (0.02, -0.01, 1.26)]
+          vena_leg_R    = [( 0.13, -0.01, 0.12), ( 0.13, -0.01, 0.48), ( 0.11, -0.01, 0.78), (0.02, -0.01, 0.95)]
+
+          create_vascular_tube("Artery_Carotid_L", carotid_L_pts, 0.011, mat_artery, True)
+          create_vascular_tube("Artery_Carotid_R", carotid_R_pts, 0.011, mat_artery, True)
+          create_vascular_tube("Artery_Aorta_LegL", aorta_leg_L,  0.015, mat_artery, True)
+          create_vascular_tube("Artery_Femoral_R",  aorta_leg_R,  0.013, mat_artery, True)
+          create_vascular_tube("Vein_Cava_LegL",    vena_leg_L,   0.015, mat_vein,   True)
+          create_vascular_tube("Vein_Femoral_R",    vena_leg_R,   0.013, mat_vein,   True)
+
+          # Sinyal Impuls Saraf Baroreseptor (Otak -> Jantung di Scene 4)
+          nerve_pts = [(0.0, -0.02, 1.56), (0.01, -0.03, 1.44), (-0.01, -0.01, 1.34), (-0.03, 0.01, 1.29)]
+          nerve_obj, _ = create_vascular_tube("Baroreceptor_NervePath", nerve_pts, 0.0045, mat_nerve_pulse, False)
+
+          # Buat Mesh Sel Darah Merah Bikongkaf (Erythrocyte) Nyata — BUKAN bola primitive!
+          def make_rbc_mesh():
+              bm = bmesh.new()
+              bmesh.ops.create_icosphere(bm, subdivisions=3, radius=0.012)
+              for v in bm.verts:
+                  r_xy = math.hypot(v.co.x, v.co.y) / 0.012
+                  # Persamaan profil bikonkaf eritrosit (cekung di tengah, tebal di tepi)
+                  thickness = 0.24 + 0.42 * (r_xy ** 2) * (1.0 - 0.55 * (r_xy ** 2))
+                  v.co.z *= thickness
+              mesh = bpy.data.meshes.new("Erythrocyte_RBC_Mesh")
+              bm.to_mesh(mesh)
+              bm.free()
+              return mesh
+
+          rbc_shared_mesh = make_rbc_mesh()
+          rbc_objs = []
+          all_paths = [
+              ("pool_L", vena_leg_L),
+              ("pool_R", vena_leg_R),
+              ("art_L",  aorta_leg_L),
+              ("art_R",  aorta_leg_R),
+              ("car_L",  carotid_L_pts),
+              ("car_R",  carotid_R_pts),
+          ]
+
+          def sample_polyline(pts, u):
+              u = max(0.0, min(0.9999, u))
+              seg_f = u * (len(pts) - 1)
+              idx = int(seg_f)
+              frac = seg_f - idx
+              p0 = Vector(pts[idx])
+              p1 = Vector(pts[min(len(pts) - 1, idx + 1)])
+              return p0.lerp(p1, frac)
+
+          # Spawn 96 Sel Darah Merah yang perilakunya berubah akurat sesuai narasi 5 scene:
+          # - Scene 2: pooling (melambat & mengumpul di tungkai bawah)
+          # - Scene 3: gravitasi menarik turun lebih cepat, aliran ke otak melambat
+          # - Scene 4: vasokonstriksi + detak jantung cepat memompa RBC naik kencang ke otak
+          for i in range(96):
+              kind, pts = all_paths[i % len(all_paths)]
+              rbc = bpy.data.objects.new(f"RBC_{i:03d}", rbc_shared_mesh)
+              scene.collection.objects.link(rbc)
+              rbc.data.materials.append(mat_rbc)
+              rbc.parent = anatomy_root
+              rbc_objs.append(rbc)
+
+              u_base = (i * 0.137) % 1.0
+              jitter = Vector((random.uniform(-0.006, 0.006), random.uniform(-0.006, 0.006), 0.0))
+              rot_seed = random.uniform(0, 6.28)
+
+              for f in range(S2_START, S5_START + 24, 3):
+                  if kind.startswith("pool"):
+                      # Scene 2: berkumpul di bawah (u -> 0.05..0.38); Scene 3: makin tertarik ke bawah; Scene 4: naik cepat
+                      if f <= S2_END:
+                          u = (u_base * 0.35 + (f - S2_START) * 0.0005) % 0.42
+                      elif f <= S3_END:
+                          u = max(0.03, (u_base * 0.30) - (f - S3_START) * 0.0008)
+                      else:
+                          u = (u_base + (f - S4_START) * 0.011) % 1.0
+                  elif kind.startswith("art"):
+                      if f <= S3_END:
+                          # Gravitasi menarik darah arteri turun cepat ke tungkai
+                          u = (u_base + (f - S2_START) * 0.009) % 1.0
+                      else:
+                          u = (u_base + (f - S2_START) * 0.014) % 1.0
+                  else:
+                      # Karotis menuju otak: melambat drastis di Scene 3 (tekanan turun), melesat di Scene 4!
+                      if f <= S2_END:
+                          u = (u_base + (f - S2_START) * 0.006) % 1.0
+                      elif f <= S3_END:
+                          u = (u_base + (S2_END - S2_START) * 0.006 + (f - S3_START) * 0.0012) % 1.0
+                      else:
+                          u = (u_base + (f - S4_START) * 0.016) % 1.0
+
+                  pos = sample_polyline(pts, u) + jitter
+                  rbc.location = pos
+                  rbc.rotation_euler = (rot_seed + f * 0.09, rot_seed * 0.7 + f * 0.06, rot_seed + f * 0.04)
+                  rbc.keyframe_insert(data_path="location", frame=f)
+                  rbc.keyframe_insert(data_path="rotation_euler", frame=f)
+
+          # Efek visual "see spots" (partikel cahaya berkunang-kunang halus di sekitar otak pada Scene 3)
+          dizzy_spots = []
+          for k in range(18):
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.0085, location=(0, 0, 0))
+              sp = bpy.context.active_object
+              sp.name = f"DizzySpot_{k:02d}"
+              sp.data.materials.append(mat_dizzy_spot)
+              sp.parent = anatomy_root
+              dizzy_spots.append(sp)
+              ang0 = (k / 18.0) * math.tau
+              rad = 0.14 + (k % 3) * 0.045
+              z0 = 1.56 + random.uniform(-0.07, 0.10)
+              for f in range(S3_START, S3_END + 1, 6):
+                  ang = ang0 + (f - S3_START) * 0.035
+                  sp.location = (math.cos(ang) * rad, math.sin(ang) * rad, z0 + math.sin(f * 0.12 + k) * 0.025)
+                  sp.keyframe_insert(data_path="location", frame=f)
+
+          # Visibilitas Grup Anatomi per Scene (diterapkan ke semua mesh & kurva anak!)
+          all_anatomy_items = heart_objs + brain_objs + vessel_curves + rbc_objs
+          set_hierarchy_hide_render(all_anatomy_items, True,  S1_START)
+          set_hierarchy_hide_render(all_anatomy_items, False, S2_START)
+          set_hierarchy_hide_render(all_anatomy_items, True,  S5_START)
+
+          # Impuls baroreseptor hanya menyala di Scene 4
+          set_hierarchy_hide_render([nerve_obj], True,  S1_START)
+          set_hierarchy_hide_render([nerve_obj], False, S4_START)
+          set_hierarchy_hide_render([nerve_obj], True,  S5_START)
+
+          # Partikel berkunang-kunang hanya muncul di Scene 3
+          set_hierarchy_hide_render(dizzy_spots, True,  S1_START)
+          set_hierarchy_hide_render(dizzy_spots, False, S3_START)
+          set_hierarchy_hide_render(dizzy_spots, True,  S4_START)
+
+          # ====================================================================
+          # 10. 5 KAMERA SINEMATIK 9:16 DI-BIND KE TIMELINE MARKERS (ZERO SMEAR)
+          #     - Eye-level 1.6m, 22mm wide perspective untuk establishing & walking
+          #     - 28mm-50mm dengan Depth of Field f/2.8-f/4.0 untuk detail medis
+          # ====================================================================
+          def add_bound_camera(name, start_f, end_f, loc_start, loc_end, tgt_start, tgt_end, lens=22.0, fstop=4.0, dof_dist=3.0):
+              bpy.ops.object.camera_add(location=loc_start)
               cam = bpy.context.active_object
               cam.name = name
               cam.data.lens = lens
@@ -1041,14 +1437,14 @@ jobs:
 
               tgt = bpy.data.objects.new(f"{name}_Target", None)
               scene.collection.objects.link(tgt)
-              track = cam.constraints.new(type='TRACK_TO')
-              track.target = tgt
-              track.track_axis = 'TRACK_NEGATIVE_Z'
-              track.up_axis = 'UP_Y'
+              tr = cam.constraints.new(type='TRACK_TO')
+              tr.target = tgt
+              tr.track_axis = 'TRACK_NEGATIVE_Z'
+              tr.up_axis = 'UP_Y'
 
-              cam.location = cam_loc_start
+              cam.location = loc_start
               cam.keyframe_insert(data_path="location", frame=start_f)
-              cam.location = cam_loc_end
+              cam.location = loc_end
               cam.keyframe_insert(data_path="location", frame=end_f)
 
               tgt.location = tgt_start
@@ -1056,59 +1452,59 @@ jobs:
               tgt.location = tgt_end
               tgt.keyframe_insert(data_path="location", frame=end_f)
 
-              marker = scene.timeline_markers.new(name=f"Cut_{name}", frame=start_f)
-              marker.camera = cam
+              mk = scene.timeline_markers.new(name=f"Cut_{name}", frame=start_f)
+              mk.camera = cam
               return cam
 
-          # Scene 1 (1-60): Drone sweep turun dari atas pohon ke Raka di jalan
-          c1 = add_scene_camera("Cam_S1", 1, 60,
-              (-12.5, road_center_y(-12.5) - 2.2, 6.2),
-              (-9.2,  road_center_y(-9.2)  - 1.6, 2.3),
-              (-5.5,  road_center_y(-5.5),        1.2),
-              (-4.0,  road_center_y(-4.0),        1.1),
-              lens=32.0, fstop=5.6, dof_dist=7.0)
-          scene.camera = c1
+          # Scene 1 (1..120): Eye-level 1.6m, 22mm lens melihat sepanjang ruang tamu menuju karakter berdiri cepat
+          cam_s1 = add_bound_camera(
+              "Cam_S1_Establishing", S1_START, S1_END,
+              (-0.35, 3.65, 1.60), (-0.28, 2.75, 1.60),
+              (-0.25, 0.25, 1.15), (-0.25, 0.45, 1.38),
+              lens=22.0, fstop=4.0, dof_dist=2.8
+          )
+          scene.camera = cam_s1
 
-          # Scene 2 (61-120): Low-angle tracking di depan Raka menuju Sari yang melambai
-          add_scene_camera("Cam_S2", 61, 120,
-              (1.8, road_center_y(1.8) - 1.4, terrain_z(1.8, 0) + 1.05),
-              (2.3, road_center_y(2.3) - 1.2, terrain_z(2.3, 0) + 1.30),
-              (-2.0, road_center_y(-2.0), terrain_z(-2.0, 0) + 1.15),
-              (-0.8, road_center_y(-0.8), terrain_z(-0.8, 0) + 1.25),
-              lens=38.0, fstop=3.5, dof_dist=4.2)
+          # Scene 2 (121..288): Cut-away tungkai bawah — darah berkumpul di vena kaki (35mm, f/3.2)
+          add_bound_camera(
+              "Cam_S2_LegPooling", S2_START, S2_END,
+              (ANAT_X + 0.55, ANAT_Y + 1.45, 0.92), (ANAT_X + 0.35, ANAT_Y + 1.15, 0.52),
+              (ANAT_X, ANAT_Y, 0.72), (ANAT_X, ANAT_Y, 0.42),
+              lens=35.0, fstop=3.2, dof_dist=1.35
+          )
 
-          # Scene 3 (121-180): Close-up hangat Sari & Rubah bertemu di jalan
-          add_scene_camera("Cam_S3", 121, 180,
-              (0.8, road_center_y(0.8) - 2.6, terrain_z(0.8, 0) + 1.05),
-              (0.4, road_center_y(0.4) - 2.2, terrain_z(0.4, 0) + 0.95),
-              (-0.9, road_center_y(-0.9), terrain_z(-0.9, 0) + 0.72),
-              (-0.8, road_center_y(-0.8), terrain_z(-0.8, 0) + 0.78),
-              lens=48.0, fstop=2.8, dof_dist=2.7)
+          # Scene 3 (289..552): Crane naik dari panggul/dada menuju otak — tekanan turun & berkunang-kunang (28mm, f/3.5)
+          add_bound_camera(
+              "Cam_S3_BrainDrop", S3_START, S3_END,
+              (ANAT_X - 0.52, ANAT_Y + 1.55, 0.95), (ANAT_X - 0.28, ANAT_Y + 0.95, 1.62),
+              (ANAT_X, ANAT_Y, 1.10), (ANAT_X, ANAT_Y, 1.60),
+              lens=28.0, fstop=3.5, dof_dist=1.15
+          )
 
-          # Scene 4 (181-240): Side tracking Raka & Sari jalan bareng melewati Budi & bangku
-          add_scene_camera("Cam_S4", 181, 240,
-              (-1.5, road_center_y(-1.5) - 4.4, terrain_z(-1.5, 0) + 1.65),
-              ( 3.2, road_center_y( 3.2) - 4.4, terrain_z( 3.2, 0) + 1.65),
-              ( 0.0, road_center_y( 0.0) + 0.3, terrain_z( 0.0, 0) + 1.15),
-              ( 3.8, road_center_y( 3.8) + 0.6, terrain_z( 3.8, 0) + 1.15),
-              lens=45.0, fstop=4.0, dof_dist=4.8)
+          # Scene 4 (553..720): Makro Jantung berdetak cepat & pembuluh menyempit (50mm, f/2.8)
+          add_bound_camera(
+              "Cam_S4_HeartMacro", S4_START, S4_END,
+              (ANAT_X + 0.24, ANAT_Y + 0.58, 1.32), (ANAT_X - 0.26, ANAT_Y + 0.54, 1.30),
+              (ANAT_X - 0.02, ANAT_Y + 0.01, 1.29), (ANAT_X - 0.02, ANAT_Y + 0.01, 1.31),
+              lens=50.0, fstop=2.8, dof_dist=0.60
+          )
 
-          # Scene 5 (241-300): Golden-hour pull-back di depan rumah desa bercahaya hangat
-          add_scene_camera("Cam_S5", 241, 300,
-              ( 3.2, road_center_y( 3.2) - 1.2, terrain_z( 3.2, 0) + 1.6),
-              ( 1.2, road_center_y( 1.2) - 2.0, terrain_z( 1.2, 0) + 2.8),
-              ( 7.5, road_center_y( 7.5) + 0.8, terrain_z( 7.5, 0) + 1.4),
-              ( 9.0, road_center_y( 9.0) + 1.5, terrain_z( 9.0, 0) + 1.9),
-              lens=35.0, fstop=4.5, dof_dist=6.5)
+          # Scene 5 (721..1032): Eye-level 1.6m, 24mm pull-back mengikuti karakter berjalan rileks bebas tabrakan
+          add_bound_camera(
+              "Cam_S5_RecoveryWalk", S5_START, S5_END,
+              (-0.65, 2.95, 1.60), (-1.15, 4.45, 1.60),
+              (-0.20, 0.65, 1.25), (0.25, 2.85, 1.28),
+              lens=24.0, fstop=4.0, dof_dist=2.6
+          )
 
           # ====================================================================
-          # 13. SETTING CYCLES 9:16 VERTIKAL (1080x1920) + OIDN + AGX
+          # 11. CYCLES PATH TRACING + OIDN + AGX + MOTION BLUR + PACK ALL
           # ====================================================================
           scene.render.engine = 'CYCLES'
           scene.cycles.device = 'CPU'
           scene.cycles.samples = SAMPLES
           scene.cycles.use_adaptive_sampling = True
-          scene.cycles.adaptive_threshold = 0.025
+          scene.cycles.adaptive_threshold = 0.02
           scene.cycles.use_denoising = True
           if hasattr(scene.cycles, "denoiser"):
               scene.cycles.denoiser = 'OPENIMAGEDENOISE'
@@ -1117,11 +1513,13 @@ jobs:
           if hasattr(scene.cycles, "denoising_prefilter"):
               scene.cycles.denoising_prefilter = 'ACCURATE'
 
-          scene.cycles.max_bounces = 8
-          scene.cycles.diffuse_bounces = 4
-          scene.cycles.glossy_bounces = 4
-          scene.cycles.transmission_bounces = 6
-          scene.cycles.transparent_max_bounces = 8
+          # Real light bounce (Path Tracing)
+          scene.cycles.max_bounces = 10
+          scene.cycles.diffuse_bounces = 5
+          scene.cycles.glossy_bounces = 5
+          scene.cycles.transmission_bounces = 8
+          scene.cycles.transparent_max_bounces = 12
+          scene.cycles.volume_bounces = 2
 
           try:
               scene.view_settings.view_transform = 'AgX'
@@ -1132,9 +1530,6 @@ jobs:
           scene.render.resolution_x = 1080
           scene.render.resolution_y = 1920
           scene.render.resolution_percentage = RES_PERCENT
-          scene.render.fps = FPS
-          scene.frame_start = 1
-          scene.frame_end = TOTAL_FRAMES
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.45
           scene.render.image_settings.file_format = 'PNG'
@@ -1142,61 +1537,66 @@ jobs:
 
           bpy.ops.file.pack_all()
           os.makedirs("build", exist_ok=True)
-          bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath("build/roblox_doodle.blend"))
-          print("[SUCCESS] build/roblox_doodle.blend siap dirender!")
+          out_blend = os.path.abspath("build/orthostatic_medical_3d.blend")
+          bpy.ops.wm.save_as_mainfile(filepath=out_blend)
+          print(f"[SUCCESS] Assembled {out_blend} ({TOTAL_FRAMES} frames @ {FPS}fps)")
           EOF
 
-          "$HOME/blender/blender" -b --python-exit-code 1 -P assemble_roblox_world.py
-          ls -lh build/roblox_doodle.blend
+          "$HOME/blender/blender" -b --python-exit-code 1 -P assemble_medical_scene.py
+          ls -lh build/orthostatic_medical_3d.blend
 
-      - name: Upload assembled Roblox .blend artifact
+      - name: Upload assembled .blend artifact
         uses: actions/upload-artifact@v4
         with:
-          name: roblox-doodle-blend
-          path: build/roblox_doodle.blend
+          name: orthostatic-medical-blend
+          path: build/orthostatic_medical_3d.blend
           retention-days: 1
 
   # ============================================================================
-  # JOB 1: RENDER 10 BATCH SECARA PARALEL (30 FRAME PER BATCH)
+  # JOB 1: RENDER 24 BATCH PARALEL (43 FRAME PER BATCH = 1032 FRAME)
   # ============================================================================
   render-batch:
-    name: Render Batch ${{ matrix.batch }}/9
+    name: Render Batch ${{ matrix.batch }}/23
     needs: prepare-scene
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
 
     steps:
-      - name: Restore Blender cache
+      - name: Restore Blender 5.2.3 cache
         uses: actions/cache@v4
         with:
           path: ~/blender
           key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
 
-      - name: Download assembled Roblox scene
+      - name: Download assembled .blend file
         uses: actions/download-artifact@v4
         with:
-          name: roblox-doodle-blend
+          name: orthostatic-medical-blend
           path: build
 
-      - name: Install system dependencies
+      - name: Install system runtime libraries
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             libxi6 libxkbcommon0 libxrender1 \
             libxxf86vm1 libxfixes3 libsm6 libgl1 libegl1 libx11-6 libxext6
 
-      - name: Render Batch ${{ matrix.batch }} (30 frames)
+      - name: Render Batch ${{ matrix.batch }} (43 frames)
         run: |
           BATCH=${{ matrix.batch }}
           FRAMES_PER_BATCH=$(( TOTAL_FRAMES / BATCH_COUNT ))
           START_FRAME=$(( BATCH * FRAMES_PER_BATCH + 1 ))
           END_FRAME=$(( (BATCH + 1) * FRAMES_PER_BATCH ))
+          if [ "$BATCH" -eq $(( BATCH_COUNT - 1 )) ]; then
+            END_FRAME=$TOTAL_FRAMES
+          fi
 
+          echo "Rendering frames ${START_FRAME}..${END_FRAME}"
           mkdir -p "$GITHUB_WORKSPACE/frames"
-          "$HOME/blender/blender" -b "build/roblox_doodle.blend" \
+          "$HOME/blender/blender" -b "build/orthostatic_medical_3d.blend" \
             -E CYCLES \
             -o "$GITHUB_WORKSPACE/frames/frame_####" \
             -F PNG \
@@ -1210,40 +1610,85 @@ jobs:
           retention-days: 1
 
   # ============================================================================
-  # JOB 2: GABUNGKAN 300 FRAME MENJADI VIDEO MP4 10 DETIK (9:16 VERTIKAL)
+  # JOB 2: DETEKSI AUDIO OTOMATIS & GABUNGKAN 1032 FRAME MENJADI VIDEO MP4 9:16
   # ============================================================================
   merge-video:
-    name: Merge 300 Frames -> 10s 9:16 MP4
+    name: Merge 1032 Frames + Audio -> 43s 9:16 MP4
     needs: render-batch
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download all 10 frame batches
+      - name: Checkout repository (untuk auto-deteksi folder audio/)
+        uses: actions/checkout@v4
+
+      - name: Download all 24 frame batches
         uses: actions/download-artifact@v4
         with:
           pattern: frames-batch-*
           merge-multiple: true
           path: all_frames
 
-      - name: Encode 10s 9:16 MP4 with FFmpeg
+      - name: Detect Audio & Encode Final 9:16 MP4 with FFmpeg
+        env:
+          INPUT_AUDIO_URL: ${{ github.event.inputs.audio_url || '' }}
         run: |
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-          mkdir -p output
-          ls -1 all_frames/*.png | wc -l
+          mkdir -p output tmp_audio
 
-          ffmpeg -y \
-            -framerate ${{ env.FPS }} \
-            -start_number 1 \
-            -i all_frames/frame_%04d.png \
-            -c:v libx264 \
-            -preset slow \
-            -crf 16 \
-            -pix_fmt yuv420p \
-            output/roblox_doodle_9x16_10s.mp4
+          FRAME_COUNT=$(ls -1 all_frames/frame_*.png | wc -l)
+          echo "Total rendered PNG frames: $FRAME_COUNT"
 
-      - name: Upload final 10s 9:16 video
+          AUDIO_FILE=""
+          if [ -n "$INPUT_AUDIO_URL" ]; then
+            echo "Downloading audio from audio_url input..."
+            if curl -fSL -A "Mozilla/5.0" --retry 3 "$INPUT_AUDIO_URL" -o tmp_audio/narration_input; then
+              AUDIO_FILE="tmp_audio/narration_input"
+            fi
+          fi
+
+          if [ -z "$AUDIO_FILE" ] && [ -d "audio" ]; then
+            AUDIO_FILE=$(find audio -maxdepth 2 -type f \( \
+              -iname "*.wav" -o -iname "*.mp3" -o -iname "*.m4a" -o -iname "*.aac" -o -iname "*.ogg" -o -iname "*.flac" \
+            \) | sort | head -n 1 || true)
+          fi
+
+          if [ -n "$AUDIO_FILE" ] && [ -f "$AUDIO_FILE" ]; then
+            echo "Muxing video with audio: $AUDIO_FILE"
+            ffmpeg -y \
+              -framerate ${{ env.FPS }} \
+              -start_number 1 \
+              -i all_frames/frame_%04d.png \
+              -i "$AUDIO_FILE" \
+              -vf "tpad=stop_mode=clone:stop_duration=1" \
+              -c:v libx264 \
+              -preset slow \
+              -crf 16 \
+              -pix_fmt yuv420p \
+              -c:a aac \
+              -b:a 192k \
+              -movflags +faststart \
+              -shortest \
+              output/orthostatic_dizziness_3d_9x16.mp4
+          else
+            echo "No audio_url or audio/ file found; encoding video-only MP4."
+            ffmpeg -y \
+              -framerate ${{ env.FPS }} \
+              -start_number 1 \
+              -i all_frames/frame_%04d.png \
+              -vf "tpad=stop_mode=clone:stop_duration=1" \
+              -c:v libx264 \
+              -preset slow \
+              -crf 16 \
+              -pix_fmt yuv420p \
+              -movflags +faststart \
+              output/orthostatic_dizziness_3d_9x16.mp4
+          fi
+
+          ls -lh output/orthostatic_dizziness_3d_9x16.mp4
+
+      - name: Upload final 43s 9:16 MP4 video
         uses: actions/upload-artifact@v4
         with:
-          name: roblox-doodle-9x16-10s-mp4
-          path: output/roblox_doodle_9x16_10s.mp4
+          name: orthostatic-dizziness-3d-9x16-mp4
+          path: output/orthostatic_dizziness_3d_9x16.mp4
           retention-days: 7
