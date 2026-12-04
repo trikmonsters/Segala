@@ -1,592 +1,1010 @@
-name: Blender 5.2.3 Cycles Story Render
+name: Render 3D Cinematic - Hidup di Dua Dunia (Blender 5.2.3 Cycles)
 
 on:
   workflow_dispatch:
     inputs:
-      topic:
-        description: "Story topic / concept"
-        required: true
-        type: string
-        default: "A cinematic rural village street at sunrise"
-      duration_seconds:
-        description: "Video duration (seconds)"
-        required: true
-        type: number
-        default: 30
-      fps:
-        description: "FPS"
-        required: true
-        type: choice
-        options: ["24", "25", "30"]
-        default: "24"
       samples:
-        description: "Cycles samples per frame"
-        required: true
-        type: number
-        default: 32
-      resolution_scale:
-        description: "Render scale percentage (10-100)"
-        required: true
-        type: number
-        default: 100
-      audio_url:
-        description: "Optional direct audio URL; otherwise use first file in audio/"
+        description: "Cycles Samples (24-32)"
         required: false
+        default: "28"
         type: string
-      transcript_timestamps:
-        description: "Optional 5 lines: HH:MM:SS-HH:MM:SS | scene description"
-        required: false
-        type: string
-      polyhaven_hdri_id:
-        description: "Optional Poly Haven HDRI ID; blank selects first available"
-        required: false
-        type: string
-      polyhaven_texture_id:
-        description: "Optional Poly Haven texture ID; blank selects first available"
-        required: false
-        type: string
-      polyhaven_model_id:
-        description: "Optional Poly Haven model ID; blank selects first available"
-        required: false
-        type: string
-      character_asset_url:
-        description: "Optional licensed Mixamo-compatible .glb/.gltf/.fbx URL"
-        required: false
-        type: string
-
-permissions:
-  contents: read
-
-concurrency:
-  group: cycles-story-${{ github.ref }}
-  cancel-in-progress: false
 
 env:
   BLENDER_VERSION: "5.2.3"
-  BLENDER_ARCHIVE: "blender-5.2.3-linux-x64.tar.xz"
-  BATCH_SIZE: "48"
-  BLENDER_MAJOR: "5.2"
-  TOTAL_FRAMES: 1008       # 42 detik x 24 FPS = 1008 frame
-  FPS: 24
-  BATCH_COUNT: 18          
+  BLENDER_URL: "https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+  TOTAL_FRAMES: "1080"
+  FPS: "30"
+  CHUNKS: "10"
 
 jobs:
-  prepare-scene:
-    name: "Job 0 — Prepare scene"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
+  prepare:
+    name: "1. Prepare Assets, Scene & SFX"
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Cache Blender 5.2.3
-        id: blender-cache
+      - name: Cache Blender 5.2.3 Linux x64
+        id: cache-blender
         uses: actions/cache@v4
         with:
-          path: ~/blender
-          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v1
+          path: /tmp/blender
+          key: blender-5.2.3-linux-x64-v1
 
-      - name: Download Blender 5.2.3 (only in Job 0)
-        if: steps.blender-cache.outputs.cache-hit != 'true'
-        shell: bash
+      - name: Install Blender 5.2.3 & System Libraries
         run: |
-          set -euo pipefail
-          mkdir -p "$BLENDER_DIR"
-          FILE="$BLENDER_ARCHIVE"
-          URL="https://ftp.halifax.rwth-aachen.de/blender/release/Blender5.2/$FILE"
-          FALLBACK="https://mirror.blender.org/release/Blender5.2/$FILE"
-          curl -fL --retry 3 -A "Mozilla/5.0" "$URL" -o "$RUNNER_TEMP/$FILE" \
-            || curl -fL --retry 3 -A "Mozilla/5.0" "$FALLBACK" -o "$RUNNER_TEMP/$FILE"
-          curl -fL -A "Mozilla/5.0" \
-            "https://download.blender.org/release/Blender5.2/${FILE}.sha256" \
-            -o "$RUNNER_TEMP/${FILE}.sha256" || true
-          if [[ -s "$RUNNER_TEMP/${FILE}.sha256" ]]; then
-            EXPECTED="$(grep -oE '[A-Fa-f0-9]{64}' "$RUNNER_TEMP/${FILE}.sha256" | head -n1 || true)"
-            if [[ -n "$EXPECTED" ]]; then
-              ACTUAL="$(sha256sum "$RUNNER_TEMP/$FILE" | awk '{print $1}')"
-              [[ "$EXPECTED" == "$ACTUAL" ]] || { echo "Blender SHA256 mismatch"; exit 1; }
-            fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa libxxf86vm1 libxfixes3 unzip jq curl
+          if [ ! -x "/tmp/blender/blender" ]; then
+            mkdir -p /tmp/blender
+            curl -fL --retry 3 -o /tmp/blender.tar.xz "${BLENDER_URL}"
+            tar -xf /tmp/blender.tar.xz -C /tmp/blender --strip-components=1
+            rm -f /tmp/blender.tar.xz
           fi
-          tar -xJf "$RUNNER_TEMP/$FILE" -C "$BLENDER_DIR" --strip-components=1
-          test -x "$BLENDER_DIR/blender"
+          /tmp/blender/blender --version
 
-      - name: Verify Blender and install FFmpeg utilities
+      - name: Download Verified 3D Assets, HDRI & PBR Textures
+        env:
+          SKETCHFAB_API_TOKEN: ${{ secrets.SKETCHFAB_API_TOKEN }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          "$BLENDER_DIR/blender" --version
-          "$BLENDER_DIR/blender" --background --python-expr \
-            "import bpy; assert bpy.app.version[:3] == (5,2,3), bpy.app.version_string"
+          mkdir -p assets/hdri assets/models/marble_bust_01/textures \
+                   assets/models/ornate_mirror_01/textures \
+                   assets/models/vintage_pocket_watch/textures \
+                   assets/models/desk_lamp_arm_01/textures \
+                   assets/models/khronos assets/models/sketchfab \
+                   assets/textures/wood assets/textures/marble
 
-      - name: Create pipeline script
-        shell: bash
+          dl() {
+            local url="$1"
+            local out="$2"
+            echo "Downloading $out ..."
+            curl -fL --retry 3 --connect-timeout 20 -sS -o "$out" "$url" || echo "WARN: Failed to download $url (fallback ready)"
+          }
+
+          # 1. Poly Haven HDRI (Neon Photostudio 2K)
+          dl "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/neon_photostudio_2k.hdr" \
+             "assets/hdri/neon_photostudio_2k.hdr"
+
+          # 2. Poly Haven: Marble Bust 01 (.blend + textures)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/marble_bust_01/marble_bust_01_1k.blend" \
+             "assets/models/marble_bust_01/marble_bust_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/marble_bust_01/marble_bust_01_mask_1k.png" \
+             "assets/models/marble_bust_01/textures/marble_bust_01_mask_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/marble_bust_01/marble_bust_01_nor_gl_1k.exr" \
+             "assets/models/marble_bust_01/textures/marble_bust_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_diff_1k.jpg" \
+             "assets/models/marble_bust_01/textures/marble_bust_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_rough_1k.jpg" \
+             "assets/models/marble_bust_01/textures/marble_bust_01_rough_1k.jpg"
+
+          # 3. Poly Haven: Ornate Mirror 01 (.blend + textures)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/ornate_mirror_01/ornate_mirror_01_1k.blend" \
+             "assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_metallic_1k.exr" \
+             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_metallic_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_nor_gl_1k.exr" \
+             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_diff_1k.jpg" \
+             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_roughness_1k.jpg" \
+             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_roughness_1k.jpg"
+
+          # 4. Poly Haven: Vintage Pocket Watch (.blend + textures)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/vintage_pocket_watch/vintage_pocket_watch_1k.blend" \
+             "assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_rough_1k.exr" \
+             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_metal_1k.exr" \
+             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_metal_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_nor_gl_1k.exr" \
+             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/vintage_pocket_watch/vintage_pocket_watch_diff_1k.jpg" \
+             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_diff_1k.jpg"
+
+          # 5. Poly Haven: Desk Lamp Arm 01 (.blend + textures)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend" \
+             "assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_metal_1k.exr" \
+             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_metal_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/desk_lamp_arm_01/desk_lamp_arm_01_mask01_1k.png" \
+             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_mask01_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_rough_1k.exr" \
+             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/desk_lamp_arm_01/desk_lamp_arm_01_diff_1k.jpg" \
+             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_1k.exr" \
+             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_nor_gl_1k.exr"
+
+          # 6. GitHub (KhronosGroup): Sci-Fi Damaged Helmet (.glb)
+          dl "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb" \
+             "assets/models/khronos/DamagedHelmet.glb"
+
+          # 7. AmbientCG PBR Textures (World 1 Wood & World 2 Marble)
+          dl "https://ambientcg.com/get?file=WoodFloor051_1K-JPG.zip" "assets/textures/wood.zip"
+          if [ -s "assets/textures/wood.zip" ]; then
+            unzip -oq assets/textures/wood.zip -d assets/textures/wood || true
+          fi
+          dl "https://ambientcg.com/get?file=Marble012_1K-JPG.zip" "assets/textures/marble.zip"
+          if [ -s "assets/textures/marble.zip" ]; then
+            unzip -oq assets/textures/marble.zip -d assets/textures/marble || true
+          fi
+
+          # 8. Sketchfab API Downloads (Human Brain & Transparent Glass Hourglass)
+          dl_sketchfab() {
+            local uid="$1"
+            local name="$2"
+            if [ -z "${SKETCHFAB_API_TOKEN}" ]; then
+              echo "INFO: SKETCHFAB_API_TOKEN not set; skipping $name ($uid), will use procedural fallback."
+              return 0
+            fi
+            local resp
+            resp=$(curl -sS -H "Authorization: Token ${SKETCHFAB_API_TOKEN}" "https://api.sketchfab.com/v3/models/${uid}/download" || true)
+            local glb_url
+            glb_url=$(echo "$resp" | jq -r '.glb.url // empty' 2>/dev/null || true)
+            local gltf_url
+            gltf_url=$(echo "$resp" | jq -r '.gltf.url // empty' 2>/dev/null || true)
+            if [ -n "$glb_url" ]; then
+              curl -fL --retry 3 -sS -o "assets/models/sketchfab/${name}.glb" "$glb_url" || true
+            elif [ -n "$gltf_url" ]; then
+              mkdir -p "assets/models/sketchfab/${name}"
+              curl -fL --retry 3 -sS -o "assets/models/sketchfab/${name}.zip" "$gltf_url" || true
+              unzip -oq "assets/models/sketchfab/${name}.zip" -d "assets/models/sketchfab/${name}" || true
+            else
+              echo "WARN: Sketchfab download unavailable for $name ($uid), fallback ready."
+            fi
+          }
+
+          dl_sketchfab "25f3bc023b29466bb9d4041b04539db1" "human_brain"
+          dl_sketchfab "4249e12fc0904c28886ea688daced98c" "glass_hourglass"
+
+      - name: Write Blender Scene Builder (scene.py)
         run: |
-          mkdir -p scripts assets/hdri assets/textures assets/environment assets/characters output
-          cat > scripts/pipeline.py <<'PY'
-          import bpy, os, sys, json, math, re, shutil, urllib.request
-          from pathlib import Path
-          from mathutils import Vector
+          cat << 'EOF' > scene.py
+          import bpy
+          import math
+          import os
+          import glob
+          import random
+          from mathutils import Vector, Euler
 
-          ROOT=Path.cwd(); A=ROOT/"assets"; O=ROOT/"output"
-          UA="3DStorytellingStudio/1.0 (Poly Haven asset downloader)"
+          SAMPLES = int(os.environ.get("RENDER_SAMPLES", "28"))
+          TOTAL_FRAMES = int(os.environ.get("TOTAL_FRAMES", "1080"))
+          FPS = int(os.environ.get("FPS", "30"))
 
-          def log(*x): print("[PIPELINE]",*x,flush=True)
-          def args_after_dash():
-              a=sys.argv
-              return a[a.index("--")+1:] if "--" in a else []
+          def enable_nodes(datablock):
+              if bpy.app.version[0] < 5:
+                  datablock.use_nodes = True
 
-          def get_json(url):
-              req=urllib.request.Request(url,headers={"User-Agent":UA})
-              with urllib.request.urlopen(req,timeout=90) as r: return json.loads(r.read())
+          def clear_scene():
+              bpy.ops.wm.read_factory_settings(use_empty=True)
 
-          def fetch(url,dest):
-              dest=Path(dest); dest.parent.mkdir(parents=True,exist_ok=True)
-              req=urllib.request.Request(url,headers={"User-Agent":UA})
-              with urllib.request.urlopen(req,timeout=180) as r, open(dest,"wb") as f: shutil.copyfileobj(r,f)
-              if dest.stat().st_size<1024: raise RuntimeError("Asset download too small: "+str(dest))
-              log("Downloaded",dest,dest.stat().st_size)
-              return dest
+          def get_action_fcurves(action):
+              if not action:
+                  return []
+              if hasattr(action, "fcurves"):
+                  return list(action.fcurves)
+              fcurves = []
+              if hasattr(action, "layers"):
+                  for layer in action.layers:
+                      for strip in layer.strips:
+                          if hasattr(strip, "channelbags"):
+                              for bag in strip.channelbags:
+                                  fcurves.extend(bag.fcurves)
+              return fcurves
 
-          def flatten(node,path=""):
-              out=[]
-              if isinstance(node,dict):
-                  if isinstance(node.get("url"),str): out.append((path,node))
-                  else:
-                      for k,v in node.items(): out+=flatten(v,path+"/"+str(k))
-              elif isinstance(node,list):
-                  for i,v in enumerate(node): out+=flatten(v,path+"/"+str(i))
-              return out
+          def set_bezier_smooth(obj, cut_frames=None):
+              cut_frames = set(cut_frames or [])
+              if not obj.animation_data or not obj.animation_data.action:
+                  return
+              for fc in get_action_fcurves(obj.animation_data.action):
+                  for kf in fc.keyframe_points:
+                      fr = int(round(kf.co.x))
+                      if fr in cut_frames:
+                          kf.interpolation = 'CONSTANT'
+                      else:
+                          kf.interpolation = 'BEZIER'
+                          kf.handle_left_type = 'AUTO_CLAMPED'
+                          kf.handle_right_type = 'AUTO_CLAMPED'
 
-          def asset_id(kind,wanted):
-              if wanted: return wanted
-              data=get_json("https://api.polyhaven.com/assets?type="+kind)
-              if not data: raise RuntimeError("No Poly Haven "+kind+" found")
-              return sorted(data)[0]
+          def setup_render_settings():
+              scene = bpy.context.scene
+              scene.render.engine = 'CYCLES'
+              scene.cycles.device = 'CPU'
+              scene.cycles.samples = SAMPLES
+              scene.cycles.use_adaptive_sampling = True
+              scene.cycles.adaptive_threshold = 0.02
+              scene.cycles.use_denoising = True
+              scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+              scene.cycles.max_bounces = 4
+              scene.cycles.diffuse_bounces = 2
+              scene.cycles.glossy_bounces = 2
+              scene.cycles.transmission_bounces = 4
+              scene.cycles.transparent_max_bounces = 4
+              scene.cycles.volume_bounces = 0
+              scene.cycles.caustics_reflective = False
+              scene.cycles.caustics_refractive = False
 
-          def pick(files,exts,terms=()):
-              choices=[]
-              for p,x in files:
-                  u=x.get("url",""); low=(p+" "+u).lower()
-                  if not any(u.lower().split("?")[0].endswith(e) for e in exts): continue
-                  score=sum(100 if t in low else 0 for t in terms)
-                  if "2k" in low: score+=50
-                  choices.append((score,p,x))
-              return sorted(choices,key=lambda q:(-q[0],q[1]))[0][2] if choices else None
+              scene.render.resolution_x = 1080
+              scene.render.resolution_y = 1920
+              scene.render.resolution_percentage = 100
+              scene.render.fps = FPS
+              scene.render.image_settings.file_format = 'PNG'
+              scene.render.image_settings.color_mode = 'RGB'
 
-          def polyhaven(cfg):
-              (A/"hdri").mkdir(parents=True,exist_ok=True)
-              (A/"textures").mkdir(parents=True,exist_ok=True)
-              (A/"environment").mkdir(parents=True,exist_ok=True)
-              hid=asset_id("hdris",cfg.get("hdri_id",""))
-              h=pick(flatten(get_json("https://api.polyhaven.com/files/"+hid)),(".hdr",".exr"),("2k","hdr"))
-              if not h: raise RuntimeError("No HDR/EXR file in HDRI asset "+hid)
-              hext=Path(h["url"].split("?")[0]).suffix
-              fetch(h["url"],A/"hdri"/(hid+hext))
-              tid=asset_id("textures",cfg.get("texture_id",""))
-              tf=flatten(get_json("https://api.polyhaven.com/files/"+tid))
-              for name,terms in {"diffuse":("diff","albedo","color"),"normal":("nor_gl","normal"),"roughness":("rough",),"displacement":("disp","height")}.items():
-                  x=pick(tf,(".png",".jpg",".jpeg",".tif",".exr"),terms+("2k",))
-                  if x: fetch(x["url"],A/"textures"/(name+Path(x["url"].split("?")[0]).suffix))
-              mid=asset_id("models",cfg.get("model_id",""))
-              mf=flatten(get_json("https://api.polyhaven.com/files/"+mid))
-              m=pick(mf,(".blend",".glb",".gltf",".fbx",".obj"),("blend",)) or pick(mf,(".blend",".glb",".gltf",".fbx",".obj"),("2k",))
-              if not m: raise RuntimeError("No importable model file in Poly Haven model "+mid)
-              fetch(m["url"],A/"environment"/("polyhaven_model"+Path(m["url"].split("?")[0]).suffix))
-              (O/"asset_manifest.json").write_text(json.dumps({"hdri":hid,"texture":tid,"model":mid,"credit":"Poly Haven assets (CC0); API use requires a Powered by Poly Haven credit."},indent=2))
+              scene.frame_start = 1
+              scene.frame_end = TOTAL_FRAMES
 
-          def collection(name):
-              c=bpy.data.collections.get(name)
-              if not c: c=bpy.data.collections.new(name); bpy.context.scene.collection.children.link(c)
-              return c
-
-          def move_obj(o,c):
-              for old in list(o.users_collection): old.objects.unlink(o)
-              c.objects.link(o)
-
-          def import_asset(path,col):
-              before=set(bpy.data.objects); ext=Path(path).suffix.lower()
-              if ext==".blend":
-                  with bpy.data.libraries.load(str(path),link=False) as (src,dst): dst.objects=list(src.objects)
-                  for o in dst.objects:
-                      if o: col.objects.link(o)
-              elif ext in (".glb",".gltf"): bpy.ops.import_scene.gltf(filepath=str(path))
-              elif ext==".fbx": bpy.ops.import_scene.fbx(filepath=str(path),automatic_bone_orientation=True)
-              elif ext==".obj": bpy.ops.wm.obj_import(filepath=str(path))
-              else: raise RuntimeError("Unsupported model format "+ext)
-              added=list(set(bpy.data.objects)-before)
-              for o in added:
-                  if o.name not in col.objects: move_obj(o,col)
-              return added
-
-          def material_detail(mat):
-              if not mat: return
-              mat.use_nodes=True; nt=mat.node_tree; n=nt.nodes; l=nt.links
-              bs=next((x for x in n if x.type=="BSDF_PRINCIPLED"),None)
-              out=next((x for x in n if x.type=="OUTPUT_MATERIAL"),None)
-              if not bs: bs=n.new("ShaderNodeBsdfPrincipled")
-              if not out: out=n.new("ShaderNodeOutputMaterial")
-              if not any(x.from_node==bs and x.to_node==out for x in l): l.new(bs.outputs["BSDF"],out.inputs["Surface"])
-              noise=n.new("ShaderNodeTexNoise"); noise.inputs["Scale"].default_value=38; noise.inputs["Detail"].default_value=5; noise.inputs["Roughness"].default_value=.72
-              ramp=n.new("ShaderNodeValToRGB"); ramp.color_ramp.elements[0].color=(.22,.22,.22,1); ramp.color_ramp.elements[1].color=(.88,.88,.88,1)
-              bump=n.new("ShaderNodeBump"); bump.inputs["Strength"].default_value=.14; bump.inputs["Distance"].default_value=.018
-              l.new(noise.outputs["Fac"],ramp.inputs["Fac"]); l.new(ramp.outputs["Color"],bs.inputs["Roughness"])
-              l.new(noise.outputs["Fac"],bump.inputs["Height"]); l.new(bump.outputs["Normal"],bs.inputs["Normal"])
+              scene.view_settings.view_transform = 'AgX'
               try:
-                  ao=n.new("ShaderNodeAmbientOcclusion"); ao.inputs["Distance"].default_value=.35
-                  mix=n.new("ShaderNodeMixRGB"); mix.blend_type="MULTIPLY"; mix.inputs["Fac"].default_value=.2
-                  base=bs.inputs["Base Color"]
-                  if base.is_linked:
-                      old=base.links[0]; source=old.from_socket; l.remove(old); l.new(source,mix.inputs["Color1"])
-                  else: mix.inputs["Color1"].default_value=base.default_value
-                  l.new(ao.outputs["AO"],mix.inputs["Color2"]); l.new(mix.outputs["Color"],base)
-              except Exception as e: log("AO node not applied:",e)
+                  scene.view_settings.look = 'AgX - High Contrast'
+              except Exception:
+                  scene.view_settings.look = 'None'
+              scene.view_settings.exposure = 0.15
 
-          def bounds(objects):
-              dg=bpy.context.evaluated_depsgraph_get(); pts=[]
-              for o in objects:
-                  if o.type!="MESH": continue
-                  eo=o.evaluated_get(dg); me=eo.to_mesh()
-                  try:
-                      if me: pts.extend(eo.matrix_world@v.co for v in me.vertices)
-                  finally: eo.to_mesh_clear()
-              if not pts: return Vector((-2,-2,0)),Vector((2,2,3))
-              return (Vector((min(p.x for p in pts),min(p.y for p in pts),min(p.z for p in pts))),
-                      Vector((max(p.x for p in pts),max(p.y for p in pts),max(p.z for p in pts))))
+          def setup_world_hdri(hdri_path):
+              scene = bpy.context.scene
+              world = bpy.data.worlds.new("DualWorldsEnv")
+              scene.world = world
+              enable_nodes(world)
+              nt = world.node_tree
+              nt.nodes.clear()
 
-          def parse_tc(s):
-              p=s.split(":")
-              return int(p[0])*3600+int(p[1])*60+float(p[2]) if len(p)==3 else int(p[0])*60+float(p[1])
+              out = nt.nodes.new("ShaderNodeOutputWorld")
+              bg = nt.nodes.new("ShaderNodeBackground")
+              bg.inputs["Strength"].default_value = 0.45
 
-          def starts_for(cfg,total,fps):
-              found=[]
-              for line in cfg.get("transcript_timestamps","").splitlines():
-                  m=re.match(r"\s*(\d{1,2}:\d{2}(?::\d{2})?)-(\d{1,2}:\d{2}(?::\d{2})?)\s*\|",line)
-                  if m: found.append(int(parse_tc(m.group(1))*fps)+1)
-              found=sorted(set([1]+[x for x in found if 1<x<=total]))
-              if len(found)<5: found=[1+round(i*total/5) for i in range(5)]
-              return found[:5]
-
-          def prepare(cfg):
-              O.mkdir(exist_ok=True); polyhaven(cfg)
-              envcol=collection("ENVIRONMENT"); charcol=collection("CHARACTERS")
-              env=[]
-              for p in sorted((A/"environment").glob("*")):
-                  if p.suffix.lower() in (".blend",".glb",".gltf",".fbx",".obj"): env+=import_asset(p,envcol)
-              if not env: raise RuntimeError("No environment model imported")
-              chars=[]
-              url=cfg.get("character_url","")
-              if url:
-                  ext=Path(url.split("?")[0]).suffix.lower()
-                  if ext not in (".glb",".gltf",".fbx"): raise RuntimeError("Character URL must be GLB/GLTF/FBX")
-                  chars+=import_asset(fetch(url,A/"characters"/("character"+ext)),charcol)
+              if os.path.isfile(hdri_path) and os.path.getsize(hdri_path) > 10000:
+                  env = nt.nodes.new("ShaderNodeTexEnvironment")
+                  env.image = bpy.data.images.load(hdri_path, check_existing=True)
+                  mapping = nt.nodes.new("ShaderNodeMapping")
+                  mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(35))
+                  texcoord = nt.nodes.new("ShaderNodeTexCoord")
+                  nt.links.new(texcoord.outputs["Generated"], mapping.inputs["Vector"])
+                  nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
+                  nt.links.new(env.outputs["Color"], bg.inputs["Color"])
               else:
-                  for p in sorted((A/"characters").glob("*")):
-                      if p.suffix.lower() in (".glb",".gltf",".fbx"): chars+=import_asset(p,charcol)
-              for o in env+chars:
-                  if o.type=="MESH":
-                      for s in o.material_slots: material_detail(s.material)
-                      if not o.data.materials:
-                          m=bpy.data.materials.new("Imported_MicroSurface"); material_detail(m); o.data.materials.append(m)
-                      if not any(x.type=="BEVEL" for x in o.modifiers):
-                          b=o.modifiers.new("Micro_Edge_Bevel","BEVEL"); b.width=min(max(min(abs(v) for v in o.dimensions)*.002,.0005),.012); b.segments=2
-              # Apply Poly Haven maps to first eligible mesh only, preserving other authored materials.
-              diff=next(iter((A/"textures").glob("diffuse.*")),None); norm=next(iter((A/"textures").glob("normal.*")),None)
-              rough=next(iter((A/"textures").glob("roughness.*")),None)
-              target=next((o for o in env if o.type=="MESH" and o.material_slots),None)
-              if target:
-                  mat=target.material_slots[0].material
-                  if mat and mat.use_nodes:
-                      bs=next((x for x in mat.node_tree.nodes if x.type=="BSDF_PRINCIPLED"),None)
-                      if bs:
-                          n=mat.node_tree.nodes; l=mat.node_tree.links
-                          if diff and not bs.inputs["Base Color"].is_linked:
-                              im=bpy.data.images.load(str(diff),check_existing=True); t=n.new("ShaderNodeTexImage"); t.image=im; l.new(t.outputs["Color"],bs.inputs["Base Color"])
-                          if norm:
-                              im=bpy.data.images.load(str(norm),check_existing=True); im.colorspace_settings.name="Non-Color"
-                              t=n.new("ShaderNodeTexImage"); t.image=im; nm=n.new("ShaderNodeNormalMap"); l.new(t.outputs["Color"],nm.inputs["Color"]); l.new(nm.outputs["Normal"],bs.inputs["Normal"])
-                          if rough:
-                              im=bpy.data.images.load(str(rough),check_existing=True); im.colorspace_settings.name="Non-Color"
-                              t=n.new("ShaderNodeTexImage"); t.image=im; l.new(t.outputs["Color"],bs.inputs["Roughness"])
-              # World HDRI + one physical sun; no flat fill lights.
-              world=bpy.data.worlds.new("HDRI_World") if not bpy.data.worlds else bpy.data.worlds[0]
-              bpy.context.scene.world=world; world.use_nodes=True; world.node_tree.nodes.clear()
-              out=world.node_tree.nodes.new("ShaderNodeOutputWorld"); bg=world.node_tree.nodes.new("ShaderNodeBackground")
-              hdri=next(iter((A/"hdri").glob("*.hdr")),None) or next(iter((A/"hdri").glob("*.exr")),None)
-              if hdri:
-                  e=world.node_tree.nodes.new("ShaderNodeTexEnvironment"); e.image=bpy.data.images.load(str(hdri),check_existing=True); world.node_tree.links.new(e.outputs["Color"],bg.inputs["Color"])
+                  bg.inputs["Color"].default_value = (0.02, 0.03, 0.05, 1.0)
+
+              nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+
+          def auto_normalize_objects(objs, name, target_size=1.0, align_bottom=False):
+              # Remove cameras and lights imported from asset
+              meshes = []
+              for obj in list(objs):
+                  if obj.type in ('CAMERA', 'LIGHT'):
+                      bpy.data.objects.remove(obj, do_unlink=True)
+                  elif obj.type == 'MESH':
+                      meshes.append(obj)
+
+              if not meshes:
+                  return None
+
+              depsgraph = bpy.context.evaluated_depsgraph_get()
+              min_v = Vector((1e9, 1e9, 1e9))
+              max_v = Vector((-1e9, -1e9, -1e9))
+
+              for m in meshes:
+                  eval_obj = m.evaluated_get(depsgraph)
+                  for corner in eval_obj.bound_box:
+                      wc = eval_obj.matrix_world @ Vector(corner)
+                      min_v.x = min(min_v.x, wc.x)
+                      min_v.y = min(min_v.y, wc.y)
+                      min_v.z = min(min_v.z, wc.z)
+                      max_v.x = max(max_v.x, wc.x)
+                      max_v.y = max(max_v.y, wc.y)
+                      max_v.z = max(max_v.z, wc.z)
+
+              dims = max_v - min_v
+              max_dim = max(dims.x, dims.y, dims.z, 1e-5)
+              scale_factor = target_size / max_dim
+              center = (min_v + max_v) * 0.5
+              if align_bottom:
+                  center.z = min_v.z
+
+              pivot = bpy.data.objects.new(name, None)
+              bpy.context.collection.objects.link(pivot)
+              pivot.location = (0.0, 0.0, 0.0)
+
+              top_level = [o for o in objs if o.name in bpy.data.objects and (o.parent is None or o.parent not in objs)]
+              for o in top_level:
+                  world_mat = o.matrix_world.copy()
+                  o.parent = pivot
+                  o.matrix_world = world_mat
+                  o.location = (o.location - center) * scale_factor
+                  o.scale = o.scale * scale_factor
+
+              return pivot
+
+          def import_blend_asset(blend_path, name, target_size=1.0, align_bottom=False):
+              if not os.path.isfile(blend_path) or os.path.getsize(blend_path) < 1000:
+                  return None
+              try:
+                  with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
+                      data_to.objects = [o for o in data_from.objects]
+                  imported = []
+                  for obj in data_to.objects:
+                      if obj is not None:
+                          bpy.context.collection.objects.link(obj)
+                          imported.append(obj)
+                  return auto_normalize_objects(imported, name, target_size, align_bottom)
+              except Exception as e:
+                  print(f"WARN: Failed loading blend {blend_path}: {e}")
+                  return None
+
+          def import_gltf_asset(path_or_dir, name, target_size=1.0, align_bottom=False):
+              target = None
+              if os.path.isfile(path_or_dir) and os.path.getsize(path_or_dir) > 1000:
+                  target = path_or_dir
+              elif os.path.isdir(path_or_dir):
+                  cands = glob.glob(os.path.join(path_or_dir, "**", "*.glb"), recursive=True) + \
+                          glob.glob(os.path.join(path_or_dir, "**", "*.gltf"), recursive=True)
+                  if cands:
+                      target = cands[0]
+              if not target:
+                  return None
+              try:
+                  before = set(bpy.data.objects)
+                  bpy.ops.import_scene.gltf(filepath=target)
+                  imported = list(set(bpy.data.objects) - before)
+                  return auto_normalize_objects(imported, name, target_size, align_bottom)
+              except Exception as e:
+                  print(f"WARN: Failed loading gltf {target}: {e}")
+                  return None
+
+          def make_pbr_material(name, base_color=(0.5, 0.5, 0.5, 1.0), metallic=0.0, roughness=0.4,
+                                emission_color=None, emission_strength=0.0, transmission=0.0, ior=1.45):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              nt = mat.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = base_color
+              bsdf.inputs["Metallic"].default_value = metallic
+              bsdf.inputs["Roughness"].default_value = roughness
+              if "Transmission Weight" in bsdf.inputs:
+                  bsdf.inputs["Transmission Weight"].default_value = transmission
+              bsdf.inputs["IOR"].default_value = ior
+              if emission_color and emission_strength > 0:
+                  bsdf.inputs["Emission Color"].default_value = emission_color
+                  bsdf.inputs["Emission Strength"].default_value = emission_strength
+              return mat
+
+          def make_textured_floor_mat(name, tex_dir, fallback_color, roughness_mult=1.0, uv_scale=4.0):
+              mat = bpy.data.materials.new(name)
+              enable_nodes(mat)
+              nt = mat.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = fallback_color
+              bsdf.inputs["Roughness"].default_value = 0.35 * roughness_mult
+
+              texcoord = nt.nodes.new("ShaderNodeTexCoord")
+              mapping = nt.nodes.new("ShaderNodeMapping")
+              mapping.inputs["Scale"].default_value = (uv_scale, uv_scale, 1.0)
+              nt.links.new(texcoord.outputs["UV"], mapping.inputs["Vector"])
+
+              def find_map(patterns):
+                  for p in patterns:
+                      hits = glob.glob(os.path.join(tex_dir, f"*{p}*"))
+                      if hits:
+                          return hits[0]
+                  return None
+
+              col_path = find_map(["Color.jpg", "Color.png"])
+              rough_path = find_map(["Roughness.jpg", "Roughness.png"])
+              nor_path = find_map(["NormalGL.jpg", "NormalGL.png"])
+
+              if col_path:
+                  t = nt.nodes.new("ShaderNodeTexImage")
+                  t.image = bpy.data.images.load(col_path, check_existing=True)
+                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                  nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
+              if rough_path:
+                  t = nt.nodes.new("ShaderNodeTexImage")
+                  t.image = bpy.data.images.load(rough_path, check_existing=True)
+                  t.image.colorspace_settings.name = 'Non-Color'
+                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                  nt.links.new(t.outputs["Color"], bsdf.inputs["Roughness"])
+              if nor_path:
+                  t = nt.nodes.new("ShaderNodeTexImage")
+                  t.image = bpy.data.images.load(nor_path, check_existing=True)
+                  t.image.colorspace_settings.name = 'Non-Color'
+                  nm = nt.nodes.new("ShaderNodeNormalMap")
+                  nm.inputs["Strength"].default_value = 0.7
+                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                  nt.links.new(t.outputs["Color"], nm.inputs["Color"])
+                  nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+              return mat
+
+          def create_fallback_brain(name):
+              pivot = bpy.data.objects.new(name, None)
+              bpy.context.collection.objects.link(pivot)
+              # Two detailed displaced organic hemispheres
+              for side, col in [(-0.18, (0.95, 0.55, 0.30, 1.0)), (0.18, (0.20, 0.85, 1.0, 1.0))]:
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=0.28, location=(side, 0, 0))
+                  hemi = bpy.context.active_object
+                  hemi.scale = (0.78, 1.15, 0.92)
+                  bpy.ops.object.shade_smooth()
+                  disp = hemi.modifiers.new("Sulci", 'DISPLACE')
+                  tex = bpy.data.textures.new(f"BrainTex_{side}", type='MARBLE')
+                  tex.noise_scale = 0.22
+                  disp.texture = tex
+                  disp.strength = 0.045
+                  mat = make_pbr_material(f"BrainFallbackMat_{side}", base_color=col, roughness=0.25,
+                                          emission_color=col, emission_strength=1.4)
+                  hemi.data.materials.append(mat)
+                  hemi.parent = pivot
+              return pivot
+
+          def create_fallback_hourglass(name):
+              pivot = bpy.data.objects.new(name, None)
+              bpy.context.collection.objects.link(pivot)
+              glass_mat = make_pbr_material("FallbackGlass", base_color=(0.85, 0.95, 1.0, 1.0),
+                                            roughness=0.05, transmission=0.95, ior=1.5)
+              gold_mat = make_pbr_material("FallbackGold", base_color=(0.9, 0.7, 0.25, 1.0),
+                                           metallic=0.95, roughness=0.2)
+              for z in (-0.22, 0.22):
+                  bpy.ops.mesh.primitive_cone_add(vertices=32, radius1=0.16, radius2=0.02, depth=0.35,
+                                                  location=(0, 0, z))
+                  c = bpy.context.active_object
+                  if z > 0:
+                      c.rotation_euler = (math.pi, 0, 0)
+                  bpy.ops.object.shade_smooth()
+                  c.data.materials.append(glass_mat)
+                  c.parent = pivot
+                  bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.19, depth=0.04, location=(0, 0, z * 1.9))
+                  cap = bpy.context.active_object
+                  cap.data.materials.append(gold_mat)
+                  cap.parent = pivot
+              return pivot
+
+          def create_fallback_prop(name, color, metallic=0.2, roughness=0.3):
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.35)
+              obj = bpy.context.active_object
+              obj.name = name
+              bpy.ops.object.shade_smooth()
+              obj.data.materials.append(make_pbr_material(f"{name}_Mat", base_color=color, metallic=metallic, roughness=roughness))
+              return obj
+
+          def tint_brain_hemispheres(brain_pivot):
+              # Apply subtle warm-vs-cyan shader blend across X axis on the imported Brain
+              mat = bpy.data.materials.new("DualBrainShader")
+              enable_nodes(mat)
+              nt = mat.node_tree
+              nt.nodes.clear()
+              out = nt.nodes.new("ShaderNodeOutputMaterial")
+              bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+              bsdf.inputs["Roughness"].default_value = 0.28
+              bsdf.inputs["Coat Weight"].default_value = 0.65
+              bsdf.inputs["Coat Roughness"].default_value = 0.12
+
+              geom = nt.nodes.new("ShaderNodeNewGeometry")
+              sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+              ramp = nt.nodes.new("ShaderNodeValToRGB")
+              ramp.color_ramp.elements[0].position = 0.44
+              ramp.color_ramp.elements[0].color = (0.95, 0.45, 0.12, 1.0)  # World 1 Warm Amber
+              ramp.color_ramp.elements[1].position = 0.56
+              ramp.color_ramp.elements[1].color = (0.08, 0.78, 1.0, 1.0)   # World 2 Neon Cyan
+
+              map_r = nt.nodes.new("ShaderNodeMapRange")
+              map_r.inputs["From Min"].default_value = -0.35
+              map_r.inputs["From Max"].default_value = 0.35
+
+              nt.links.new(geom.outputs["Position"], sep.inputs["Vector"])
+              nt.links.new(sep.outputs["X"], map_r.inputs["Value"])
+              nt.links.new(map_r.outputs["Result"], ramp.inputs["Fac"])
+              nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+              nt.links.new(ramp.outputs["Color"], bsdf.inputs["Emission Color"])
+              bsdf.inputs["Emission Strength"].default_value = 0.85
+              nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+              for child in brain_pivot.children_recursive:
+                  if child.type == 'MESH':
+                      child.data.materials.clear()
+                      child.data.materials.append(mat)
+
+          def build_environment():
+              # World 1 Floor (Left, X < 0): Warm Wood
+              bpy.ops.mesh.primitive_plane_add(size=14.0, location=(-7.08, 0.0, 0.0))
+              floor_w1 = bpy.context.active_object
+              floor_w1.name = "World1_WoodFloor"
+              floor_w1.data.materials.append(
+                  make_textured_floor_mat("World1_WoodMat", "assets/textures/wood", (0.28, 0.17, 0.09, 1.0), 1.0, 5.0)
+              )
+
+              # World 2 Floor (Right, X > 0): Dark Reflective Marble
+              bpy.ops.mesh.primitive_plane_add(size=14.0, location=(7.08, 0.0, 0.0))
+              floor_w2 = bpy.context.active_object
+              floor_w2.name = "World2_MarbleFloor"
+              floor_w2.data.materials.append(
+                  make_textured_floor_mat("World2_MarbleMat", "assets/textures/marble", (0.04, 0.06, 0.09, 1.0), 0.55, 4.0)
+              )
+
+              # Glowing Dimensional Rift Crack along X = 0
+              bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 0.005))
+              rift_floor = bpy.context.active_object
+              rift_floor.name = "Dimensional_Rift_Crack"
+              rift_floor.scale = (0.14, 14.0, 1.0)
+              rift_mat = make_pbr_material("RiftGlowMat", base_color=(0.3, 0.85, 1.0, 1.0),
+                                           emission_color=(0.35, 0.88, 1.0, 1.0), emission_strength=14.0)
+              rift_floor.data.materials.append(rift_mat)
+
+              # Luminous Portal Energy Ring behind Ornate Mirror
+              bpy.ops.mesh.primitive_torus_add(major_segments=64, minor_segments=24,
+                                               major_radius=1.18, minor_radius=0.035,
+                                               location=(0.0, 0.15, 1.45),
+                                               rotation=(math.radians(90), 0.0, 0.0))
+              portal_ring = bpy.context.active_object
+              portal_ring.name = "Portal_Energy_Ring"
+              ring_mat = make_pbr_material("PortalRingMat", base_color=(1.0, 0.65, 0.25, 1.0),
+                                           emission_color=(0.55, 0.90, 1.0, 1.0), emission_strength=18.0)
+              portal_ring.data.materials.append(ring_mat)
+
+              # Translucent Energy Membrane inside Portal
+              bpy.ops.mesh.primitive_circle_add(vertices=64, radius=1.12, fill_type='NGON',
+                                                location=(0.0, 0.15, 1.45),
+                                                rotation=(math.radians(90), 0.0, 0.0))
+              portal_disc = bpy.context.active_object
+              portal_disc.name = "Portal_Membrane"
+              disc_mat = make_pbr_material("PortalDiscMat", base_color=(0.15, 0.65, 1.0, 1.0),
+                                           roughness=0.08, transmission=0.88, ior=1.22,
+                                           emission_color=(0.12, 0.55, 0.95, 1.0), emission_strength=2.2)
+              portal_disc.data.materials.append(disc_mat)
+
+              # Two sleek pedestals (World 1 Warm Oak vs World 2 Brushed Titanium)
+              bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=0.45, depth=0.85, location=(-1.65, -0.35, 0.425))
+              ped1 = bpy.context.active_object
+              ped1.name = "Pedestal_World1"
+              ped1.data.materials.append(make_pbr_material("Ped1Mat", (0.22, 0.14, 0.09, 1.0), metallic=0.05, roughness=0.42))
+
+              bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=0.45, depth=0.85, location=(1.65, -0.35, 0.425))
+              ped2 = bpy.context.active_object
+              ped2.name = "Pedestal_World2"
+              ped2.data.materials.append(make_pbr_material("Ped2Mat", (0.07, 0.09, 0.13, 1.0), metallic=0.85, roughness=0.22))
+
+              # Floating Dual-World Shards (Gold on left, Cyan Crystal on right)
+              random.seed(42)
+              gold_m = make_pbr_material("ShardGold", (0.95, 0.68, 0.22, 1.0), metallic=0.95, roughness=0.18,
+                                         emission_color=(1.0, 0.55, 0.15, 1.0), emission_strength=0.6)
+              cyan_m = make_pbr_material("ShardCyan", (0.15, 0.85, 1.0, 1.0), metallic=0.2, roughness=0.1,
+                                         transmission=0.75, emission_color=(0.15, 0.85, 1.0, 1.0), emission_strength=1.5)
+              shards = []
+              for i in range(28):
+                  side = -1 if i % 2 == 0 else 1
+                  x = side * random.uniform(0.55, 2.8)
+                  y = random.uniform(-1.4, 1.4)
+                  z = random.uniform(0.4, 3.1)
+                  r = random.uniform(0.03, 0.085)
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=r, location=(x, y, z))
+                  sh = bpy.context.active_object
+                  sh.name = f"Shard_{i:02d}"
+                  sh.scale = (random.uniform(0.6, 1.4), random.uniform(0.6, 1.4), random.uniform(1.2, 2.2))
+                  sh.data.materials.append(gold_m if side < 0 else cyan_m)
+                  shards.append((sh, z, random.uniform(0.0, 6.28), side))
+              return portal_ring, shards
+
+          def setup_three_point_lighting():
+              # 1. KEY LIGHT (Warm Golden from World 1 upper-left)
+              key_data = bpy.data.lights.new("KeyLight_Warm", type='AREA')
+              key_data.energy = 380.0
+              key_data.color = (1.0, 0.80, 0.55)
+              key_data.size = 2.6
+              key_obj = bpy.data.objects.new("KeyLight_Warm", key_data)
+              bpy.context.collection.objects.link(key_obj)
+              key_obj.location = (-3.8, -3.2, 4.2)
+              key_obj.rotation_euler = (math.radians(52), 0.0, math.radians(-42))
+
+              # 2. FILL LIGHT (Cool Cyan from World 2 right)
+              fill_data = bpy.data.lights.new("FillLight_Cyan", type='AREA')
+              fill_data.energy = 320.0
+              fill_data.color = (0.35, 0.82, 1.0)
+              fill_data.size = 3.0
+              fill_obj = bpy.data.objects.new("FillLight_Cyan", fill_data)
+              bpy.context.collection.objects.link(fill_obj)
+              fill_obj.location = (4.0, -2.5, 3.0)
+              fill_obj.rotation_euler = (math.radians(62), 0.0, math.radians(54))
+
+              # 3. RIM LIGHT (Crisp Backlight behind Portal for AAA Silhouette Separation)
+              rim_data = bpy.data.lights.new("RimLight_Back", type='AREA')
+              rim_data.energy = 480.0
+              rim_data.color = (0.85, 0.92, 1.0)
+              rim_data.size = 2.2
+              rim_obj = bpy.data.objects.new("RimLight_Back", rim_data)
+              bpy.context.collection.objects.link(rim_obj)
+              rim_obj.location = (0.0, 3.6, 3.2)
+              rim_obj.rotation_euler = (math.radians(-125), 0.0, 0.0)
+
+              # Accent Point Light at Brain/Portal Core
+              core_data = bpy.data.lights.new("PortalCoreLight", type='POINT')
+              core_data.energy = 110.0
+              core_data.color = (0.55, 0.85, 1.0)
+              core_data.shadow_soft_size = 0.4
+              core_obj = bpy.data.objects.new("PortalCoreLight", core_data)
+              bpy.context.collection.objects.link(core_obj)
+              core_obj.location = (0.0, -0.2, 1.65)
+              return core_data
+
+          def build_scene():
+              clear_scene()
+              setup_render_settings()
+              setup_world_hdri("assets/hdri/neon_photostudio_2k.hdr")
+              portal_ring, shards = build_environment()
+              core_light = setup_three_point_lighting()
+
+              # Import & Auto-Normalize Real 3D Assets (with procedural fallbacks)
+              mirror = import_blend_asset("assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend",
+                                          "Asset_OrnateMirror", target_size=2.35, align_bottom=True)
+              if mirror is None:
+                  mirror = create_fallback_prop("Asset_OrnateMirror", (0.85, 0.68, 0.32, 1.0), 0.9, 0.25)
+              mirror.location = (0.0, 0.22, 0.25)
+
+              bust = import_blend_asset("assets/models/marble_bust_01/marble_bust_01_1k.blend",
+                                        "Asset_MarbleBust", target_size=0.95, align_bottom=True)
+              if bust is None:
+                  bust = create_fallback_prop("Asset_MarbleBust", (0.9, 0.88, 0.85, 1.0), 0.0, 0.3)
+              bust.location = (-1.65, -0.35, 0.86)
+              bust.rotation_euler = (0.0, 0.0, math.radians(22))
+
+              helmet = import_gltf_asset("assets/models/khronos/DamagedHelmet.glb",
+                                         "Asset_SciFiHelmet", target_size=0.78, align_bottom=False)
+              if helmet is None:
+                  helmet = create_fallback_prop("Asset_SciFiHelmet", (0.15, 0.65, 0.95, 1.0), 0.85, 0.2)
+              helmet.location = (1.65, -0.35, 1.32)
+              helmet.rotation_euler = (0.0, 0.0, math.radians(-24))
+
+              lamp = import_blend_asset("assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend",
+                                        "Asset_DeskLamp", target_size=1.15, align_bottom=True)
+              if lamp is None:
+                  lamp = create_fallback_prop("Asset_DeskLamp", (0.2, 0.2, 0.22, 1.0), 0.7, 0.35)
+              lamp.location = (-2.35, 0.45, 0.0)
+              lamp.rotation_euler = (0.0, 0.0, math.radians(-35))
+
+              watch = import_blend_asset("assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend",
+                                         "Asset_PocketWatch", target_size=0.42, align_bottom=False)
+              if watch is None:
+                  watch = create_fallback_prop("Asset_PocketWatch", (0.92, 0.75, 0.30, 1.0), 0.95, 0.18)
+              watch.location = (-0.85, -0.65, 1.55)
+
+              brain = import_gltf_asset("assets/models/sketchfab/human_brain.glb",
+                                        "Asset_HumanBrain", target_size=0.72, align_bottom=False)
+              if brain is None:
+                  brain = import_gltf_asset("assets/models/sketchfab/human_brain",
+                                            "Asset_HumanBrain", target_size=0.72, align_bottom=False)
+              if brain is None:
+                  brain = create_fallback_brain("Asset_HumanBrain")
               else:
-                  sky=world.node_tree.nodes.new("ShaderNodeTexSky"); sky.sky_type="MULTIPLE_SCATTERING"; world.node_tree.links.new(sky.outputs["Color"],bg.inputs["Color"])
-              bg.inputs["Strength"].default_value=.8; world.node_tree.links.new(bg.outputs["Background"],out.inputs["Surface"])
-              bpy.ops.object.light_add(type="SUN",location=(0,0,8)); sun=bpy.context.object; sun.name="Physical_Sun"; sun.data.energy=2.0; sun.data.angle=math.radians(.526); sun.rotation_euler=(math.radians(25),math.radians(-20),math.radians(-30))
-              # Cycles path tracing
-              sc=bpy.context.scene; sc.render.engine="CYCLES"; sc.cycles.device="CPU"; sc.cycles.samples=int(cfg["samples"])
-              sc.cycles.max_bounces=12; sc.cycles.diffuse_bounces=4; sc.cycles.glossy_bounces=4; sc.cycles.transmission_bounces=8; sc.cycles.transparent_max_bounces=8; sc.cycles.use_denoising=True
-              sc.render.resolution_x=1080; sc.render.resolution_y=1920; sc.render.resolution_percentage=int(cfg["scale"]); sc.render.fps=int(cfg["fps"])
-              sc.frame_start=1; sc.frame_end=int(round(float(cfg["duration"])*int(cfg["fps"])))
-              sc.render.image_settings.file_format="PNG"; sc.render.image_settings.color_mode="RGBA"; sc.render.use_motion_blur=True
-              sc.view_settings.view_transform="AgX"
-              looks=[x.identifier for x in sc.view_settings.bl_rna.properties["look"].enum_items]
-              look=next((x for x in looks if "Medium High Contrast" in x),None)
-              if look: sc.view_settings.look=look
-              mn,mx=bounds(env); center=(mn+mx)*.5; radius=max(4,(mx-mn).length*.5); ground=mn.z
-              # Five distinct cameras: 22-50 mm, eye-level 1.6 m; detail cameras use f/3.2 DOF.
-              specs=[("CAM_01_ESTABLISHING",22,0,-1.8,False),("CAM_02_WIDE",28,1,-1.55,False),("CAM_03_MEDIUM",35,-1,-1.3,False),("CAM_04_DETAIL",50,.3,-.9,True),("CAM_05_REVEAL",35,0,-1.7,False)]
-              cams=[]
-              for name,lens,ox,oy,dof in specs:
-                  bpy.ops.object.camera_add(location=(center.x+ox*radius*.3,center.y+oy*radius,ground+1.6))
-                  cam=bpy.context.object; cam.name=name; cam.data.lens=lens
-                  cam.rotation_euler=(Vector(center)-cam.location).to_track_quat("-Z","Y").to_euler()
-                  if dof: cam.data.dof.use_dof=True; cam.data.dof.focus_distance=max(.5,(Vector(center)-cam.location).length); cam.data.dof.aperture_fstop=3.2
-                  cams.append(cam)
-              total=sc.frame_end; starts=starts_for(cfg,total,sc.render.fps)
-              for i,(f,cam) in enumerate(zip(starts,cams),1):
-                  marker=sc.timeline_markers.new("SCENE_%02d"%i,frame=f); marker.camera=cam
-              sc.camera=cams[0]
-              # Rig action NLA crossfade if matching actions were included in the supplied character asset.
-              arms=[o for o in chars if o.type=="ARMATURE"]
-              acts=list(bpy.data.actions)
-              order=[next((a for a in acts if word in a.name.lower()),None) for word in ("idle","walk","run","turn")]
-              order=[a for a in order if a]
-              for arm in arms:
-                  arm.animation_data_create(); track=arm.animation_data.nla_tracks.new(); track.name="Story_Crossfade"
-                  f=1
-                  for act in order:
-                      strip=track.strips.new(act.name,f,act); strip.blend_in=8; strip.blend_out=8; f+=max(12,int(act.frame_range[1]-act.frame_range[0]))
-              # Proxy collision audit: only supplied armature actors; static environment mesh proxies.
-              audit=["Proxy audit only; bounding spheres do not mathematically guarantee zero mesh clipping."]
-              obstacles=[o for o in env if o.type=="MESH" and max(o.dimensions)<30 and not any(k in o.name.lower() for k in ("ground","road","terrain","floor"))]
-              if arms:
-                  meshes=[o for o in chars if o.type=="MESH"]
-                  roots=arms
-                  for frame in range(1,total+1):
-                      sc.frame_set(frame); dg=bpy.context.evaluated_depsgraph_get()
-                      for root in roots:
-                          pts=[]
-                          for ob in meshes:
-                              eo=ob.evaluated_get(dg); me=eo.to_mesh()
-                              try:
-                                  if me: pts += [eo.matrix_world@v.co for v in me.vertices]
-                              finally: eo.to_mesh_clear()
-                          if not pts: continue
-                          c=sum(pts,Vector())/len(pts); r=max((p-c).length for p in pts)
-                          shift=Vector((0,0,0))
-                          for ob in obstacles:
-                              eo=ob.evaluated_get(dg); me=eo.to_mesh()
-                              try:
-                                  if not me or not me.vertices: continue
-                                  q=[eo.matrix_world@v.co for v in me.vertices]; oc=sum(q,Vector())/len(q); rr=max((p-oc).length for p in q)
-                              finally: eo.to_mesh_clear()
-                              d=Vector((c.x-oc.x,c.y-oc.y,0)); dist=d.length; min_d=r+min(rr,2.5)+.25
-                              if dist<min_d:
-                                  if dist<1e-5: d=Vector((1,0,0)); dist=1
-                                  shift+=d.normalized()*(min_d-dist)
-                          if shift.length>.001:
-                              root.location.x+=shift.x; root.location.y+=shift.y; root.keyframe_insert(data_path="location",frame=frame,group="Collision_Steering")
-                              audit.append("frame %d sidestep %s %.3f %.3f"%(frame,root.name,shift.x,shift.y))
-              else: audit.append("No rigged actor imported; collision steering skipped.")
-              (O/"collision_audit.txt").write_text("\\n".join(audit),encoding="utf-8")
-              (O/"scene_metadata.json").write_text(json.dumps({"topic":cfg["topic"],"duration":cfg["duration"],"fps":sc.render.fps,"frames":total,"scene_start_frames":starts,"camera_names":[c.name for c in cams]},indent=2))
-              (O/"frames").mkdir(parents=True,exist_ok=True)
-              bpy.ops.file.pack_all()
-              bpy.ops.wm.save_as_mainfile(filepath=str(O/"scene.blend"))
-              log("Saved packed scene",O/"scene.blend")
+                  tint_brain_hemispheres(brain)
+              brain.location = (0.0, -0.25, 1.85)
 
-          def render(start,end,samples,scale):
-              sc=bpy.context.scene; sc.render.engine="CYCLES"; sc.cycles.device="CPU"; sc.cycles.samples=int(samples)
-              sc.cycles.max_bounces=max(8,sc.cycles.max_bounces); sc.cycles.diffuse_bounces=max(4,sc.cycles.diffuse_bounces); sc.cycles.glossy_bounces=max(4,sc.cycles.glossy_bounces)
-              sc.render.resolution_percentage=int(scale); sc.render.image_settings.file_format="PNG"
-              markers=sorted([(m.frame,m.camera) for m in sc.timeline_markers if m.camera],key=lambda x:x[0]); cuts={x[0] for x in markers}
-              (O/"frames").mkdir(parents=True,exist_ok=True)
-              for f in range(int(start),int(end)+1):
-                  for mf,cam in markers:
-                      if mf<=f: sc.camera=cam
-                  sc.frame_set(f); sc.render.use_motion_blur=f not in cuts
-                  sc.render.filepath=str(O/"frames"/("frame_%06d.png"%f)); bpy.ops.render.render(write_still=True)
-                  log("Rendered frame",f)
+              hourglass = import_gltf_asset("assets/models/sketchfab/glass_hourglass.glb",
+                                            "Asset_Hourglass", target_size=0.58, align_bottom=False)
+              if hourglass is None:
+                  hourglass = import_gltf_asset("assets/models/sketchfab/glass_hourglass",
+                                                "Asset_Hourglass", target_size=0.58, align_bottom=False)
+              if hourglass is None:
+                  hourglass = create_fallback_hourglass("Asset_Hourglass")
+              hourglass.location = (0.88, -0.62, 1.55)
 
-          def main():
-              a=args_after()
-              if not a: raise SystemExit("Expected prepare CONFIG or render START END SAMPLES SCALE")
-              if a[0]=="prepare": prepare(json.loads(Path(a[1]).read_text()))
-              elif a[0]=="render": render(*map(int,a[1:5]))
-              else: raise SystemExit("Unknown mode "+a[0])
+              # Animate Hero Objects (Smooth Floating, Rotation & Rift Intensification)
+              for f in range(1, TOTAL_FRAMES + 1, 30):
+                  t = f / float(FPS)
+                  # Brain: hovers & slowly rotates above portal, pulsing during Shot 3 & 5-6
+                  brain.location.z = 1.85 + 0.09 * math.sin(t * 1.6)
+                  brain.rotation_euler.z = math.radians(t * 18.0)
+                  brain.keyframe_insert("location", frame=f)
+                  brain.keyframe_insert("rotation_euler", frame=f)
 
-          if __name__=="__main__": main()
-          PY
+                  # Pocket Watch (World 1) & Hourglass (World 2): contrasting time speeds
+                  watch.location.z = 1.55 + 0.11 * math.sin(t * 1.1)
+                  watch.rotation_euler = (math.radians(15 * math.sin(t)), math.radians(t * 25.0), math.radians(t * 15.0))
+                  watch.keyframe_insert("location", frame=f)
+                  watch.keyframe_insert("rotation_euler", frame=f)
 
-      - name: Write workflow config
+                  hourglass.location.z = 1.55 + 0.11 * math.cos(t * 2.1)
+                  hourglass.rotation_euler = (math.radians(20 * math.sin(t * 0.8)), math.radians(t * 55.0), math.radians(-t * 22.0))
+                  hourglass.keyframe_insert("location", frame=f)
+                  hourglass.keyframe_insert("rotation_euler", frame=f)
+
+                  # Sci-Fi Helmet gentle levitation in World 2
+                  helmet.location.z = 1.32 + 0.07 * math.sin(t * 1.4 + 1.0)
+                  helmet.rotation_euler.z = math.radians(-24 + 12 * math.sin(t * 0.7))
+                  helmet.keyframe_insert("location", frame=f)
+                  helmet.keyframe_insert("rotation_euler", frame=f)
+
+                  # Portal ring pulse & energy surge in Shot 5-6 (frames 611-930)
+                  surge = 1.0 + (0.08 * math.sin(t * 5.0) if 600 <= f <= 940 else 0.02 * math.sin(t * 2.0))
+                  portal_ring.scale = (surge, surge, surge)
+                  portal_ring.keyframe_insert("scale", frame=f)
+
+                  core_light.energy = 240.0 if 611 <= f <= 930 else 110.0 + 35.0 * math.sin(t * 2.5)
+                  core_light.keyframe_insert("energy", frame=f)
+
+              for obj in (brain, watch, hourglass, helmet, portal_ring):
+                  set_bezier_smooth(obj)
+
+              # Animate Floating Shards
+              for sh, base_z, phase, side in shards:
+                  for f in (1, 360, 720, TOTAL_FRAMES):
+                      t = f / float(FPS)
+                      sh.location.z = base_z + 0.25 * math.sin(t * 0.9 + phase)
+                      sh.rotation_euler = (t * 0.4 * side, t * 0.6, phase + t * 0.5)
+                      sh.keyframe_insert("location", frame=f)
+                      sh.keyframe_insert("rotation_euler", frame=f)
+                  set_bezier_smooth(sh)
+
+              # Camera + Focus Target Empty with Track-To & DOF
+              cam_data = bpy.data.cameras.new("MainCamera")
+              cam_data.lens = 42.0
+              cam_data.dof.use_dof = True
+              cam_data.dof.aperture_fstop = 2.4
+              cam_obj = bpy.data.objects.new("MainCamera", cam_data)
+              bpy.context.collection.objects.link(cam_obj)
+              bpy.context.scene.camera = cam_obj
+
+              target = bpy.data.objects.new("CameraTarget", None)
+              bpy.context.collection.objects.link(target)
+              cam_data.dof.focus_object = target
+
+              track = cam_obj.constraints.new(type='TRACK_TO')
+              track.target = target
+              track.track_axis = 'TRACK_NEGATIVE_Z'
+              track.up_axis = 'UP_Y'
+
+              # 7 Dynamic Zack D. Films-Style Shots (Frames 1..1080 = 36s @ 30fps)
+              # Format: (start_f, end_f, cam_start, cam_end, tgt_start, tgt_end, lens)
+              shots = [
+                  # Shot 1 (0-5s): Push-in toward the Dimensional Mirror & Split Floor
+                  (1,   150, (0.0, -5.6, 1.65),  (0.0, -3.5, 1.55),   (0.0, 0.1, 1.45),   (0.0, 0.1, 1.55),  38.0),
+                  # Shot 2 (5-10s): Sweep from Marble Bust (World 1) to Sci-Fi Helmet (World 2)
+                  (151, 300, (-2.6, -2.1, 1.45), (2.5, -2.0, 1.45),   (-1.6, -0.3, 1.30), (1.6, -0.3, 1.32), 48.0),
+                  # Shot 3 (10-15.3s): Dramatic Macro Orbit on Split Human Brain
+                  (301, 460, (-1.15, -1.55, 2.05),(1.15, -1.45, 1.85),(0.0, -0.25, 1.85), (0.0, -0.25, 1.85), 62.0),
+                  # Shot 4 (15.3-20.3s): Time Desync - Pocket Watch to Glass Hourglass
+                  (461, 610, (-1.75, -1.75, 1.42),(1.75, -1.70, 1.68),(-0.85, -0.65, 1.55),(0.88, -0.62, 1.55), 55.0),
+                  # Shot 5 (20.3-25.7s): Rift Intensifies - Low Heroic Push-Up
+                  (611, 770, (-0.55, -4.1, 0.65), (0.45, -2.4, 2.25), (0.0, 0.0, 1.50),   (0.0, -0.1, 1.75), 35.0),
+                  # Shot 6 (25.7-31s): High Crane Arc Aligning Brain, Bust & Helmet
+                  (771, 930, (2.8, -3.1, 2.75),   (-2.7, -3.0, 1.85), (0.0, -0.2, 1.55),  (0.0, -0.2, 1.55), 45.0),
+                  # Shot 7 (31-36s): Symmetrical Pull-Back Outro of Both Worlds
+                  (931, 1080,(0.0, -3.2, 1.65),   (0.0, -6.2, 2.05),  (0.0, 0.0, 1.50),   (0.0, 0.0, 1.45),  36.0),
+              ]
+
+              cut_frames = []
+              for idx, (sf, ef, c0, c1, t0, t1, lens) in enumerate(shots):
+                  cam_obj.location = c0
+                  cam_obj.keyframe_insert("location", frame=sf)
+                  cam_obj.location = c1
+                  cam_obj.keyframe_insert("location", frame=ef)
+
+                  target.location = t0
+                  target.keyframe_insert("location", frame=sf)
+                  target.location = t1
+                  target.keyframe_insert("location", frame=ef)
+
+                  cam_data.lens = lens
+                  cam_data.keyframe_insert("lens", frame=sf)
+                  cam_data.keyframe_insert("lens", frame=ef)
+
+                  if idx < len(shots) - 1:
+                      cut_frames.append(ef)
+
+              set_bezier_smooth(cam_obj, cut_frames=cut_frames)
+              set_bezier_smooth(target, cut_frames=cut_frames)
+
+              # Pack all external HDRI & PBR textures inside project.blend
+              try:
+                  bpy.ops.file.pack_all()
+              except Exception as e:
+                  print(f"WARN: pack_all partial warning: {e}")
+
+              bpy.ops.wm.save_as_mainfile(filepath="project.blend")
+              print("SUCCESS: Saved self-contained project.blend")
+
+          if __name__ == "__main__":
+              build_scene()
+          EOF
+
+      - name: Build project.blend with Blender 5.2.3
         env:
-          TOPIC: ${{ inputs.topic }}
-          DURATION: ${{ inputs.duration_seconds }}
-          FPS: ${{ inputs.fps }}
-          SAMPLES: ${{ inputs.samples }}
-          SCALE: ${{ inputs.resolution_scale }}
-          TRANSCRIPT: ${{ inputs.transcript_timestamps }}
-          HDRI: ${{ inputs.polyhaven_hdri_id }}
-          TEXTURE: ${{ inputs.polyhaven_texture_id }}
-          MODEL: ${{ inputs.polyhaven_model_id }}
-          CHARACTER: ${{ inputs.character_asset_url }}
-        run: |
-          python3 - <<'PY'
-          import json,os
-          c={"topic":os.environ["TOPIC"],"duration":float(os.environ["DURATION"]),"fps":int(os.environ["FPS"]),
-             "samples":int(os.environ["SAMPLES"]),"scale":int(os.environ["SCALE"]),
-             "transcript_timestamps":os.environ.get("TRANSCRIPT",""),"hdri_id":os.environ.get("HDRI",""),
-             "texture_id":os.environ.get("TEXTURE",""),"model_id":os.environ.get("MODEL",""),
-             "character_url":os.environ.get("CHARACTER","")}
-          assert 0<c["duration"]<=180,"duration must be 1-180 seconds"
-          assert c["fps"] in (24,25,30),"fps must be 24, 25 or 30"
-          assert 1<=c["samples"]<=4096,"samples must be 1-4096"
-          assert 10<=c["scale"]<=100,"resolution_scale must be 10-100"
-          open("config.json","w").write(json.dumps(c,indent=2))
-          PY
+          RENDER_SAMPLES: ${{ github.event.inputs.samples || '28' }}
+        run: /tmp/blender/blender -b --python scene.py
 
-      - name: Build and pack Blender scene
+      - name: Generate Synchronized Procedural SFX (sfx_track.wav)
         run: |
-          mkdir -p output
-          "$BLENDER_DIR/blender" --background --factory-startup \
-            --python scripts/pipeline.py -- prepare config.json \
-            2>&1 | tee output/prepare.log
+          cat << 'EOF' > generate_sfx.py
+          import math
+          import wave
+          import struct
+          import random
 
-      - name: Create parallel render matrix
-        id: matrix
-        env:
-          DURATION: ${{ inputs.duration_seconds }}
-          FPS: ${{ inputs.fps }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json,os
-          total=round(float(os.environ["DURATION"])*int(os.environ["FPS"]))
-          size=int(os.environ.get("BATCH_SIZE","48"))
-          batches=[{"id":i//size,"start":i+1,"end":min(i+size,total)} for i in range(0,total,size)]
-          print("matrix="+json.dumps({"batch":batches},separators=(",",":")))
-          PY
+          SR = 48000
+          DURATION = 36.0
+          N = int(SR * DURATION)
 
-      - uses: actions/upload-artifact@v4
+          buf_l = [0.0] * N
+          buf_r = [0.0] * N
+          random.seed(1337)
+
+          # 1. Cinematic Dual-World Ambient Drone (Warm 55Hz left, Ethereal 82.4Hz right)
+          for i in range(N):
+              t = i / SR
+              env = min(1.0, t / 1.5) * min(1.0, (DURATION - t) / 2.0)
+              lfo = 0.65 + 0.35 * math.sin(2.0 * math.pi * 0.14 * t)
+              sub = 0.16 * math.sin(2.0 * math.pi * 55.0 * t)
+              harm_l = 0.06 * math.sin(2.0 * math.pi * 110.0 * t + 0.4 * math.sin(t))
+              harm_r = 0.06 * math.sin(2.0 * math.pi * 164.81 * t + 0.4 * math.cos(t * 1.2))
+              buf_l[i] += env * lfo * (sub + harm_l)
+              buf_r[i] += env * lfo * (sub + harm_r)
+
+          def add_whoosh(t_center, dur=0.75, amp=0.38, pan=0.0):
+              start = max(0, int((t_center - dur * 0.5) * SR))
+              end = min(N, int((t_center + dur * 0.5) * SR))
+              lp = 0.0
+              for i in range(start, end):
+                  u = (i - start) / max(1, (end - start))
+                  env = math.sin(math.pi * u) ** 2
+                  cutoff = 0.03 + 0.25 * env
+                  noise = random.uniform(-1.0, 1.0)
+                  lp = lp + cutoff * (noise - lp)
+                  tone = 0.25 * math.sin(2.0 * math.pi * (120.0 + 380.0 * u) * (i / SR))
+                  sig = amp * env * (lp * 1.6 + tone)
+                  buf_l[i] += sig * (1.0 - max(0.0, pan))
+                  buf_r[i] += sig * (1.0 + min(0.0, pan))
+
+          def add_impact(t_start, dur=1.4, amp=0.58):
+              start = max(0, int(t_start * SR))
+              end = min(N, int((t_start + dur) * SR))
+              for i in range(start, end):
+                  dt = (i - start) / SR
+                  env = math.exp(-dt * 3.2)
+                  freq = 36.0 + 95.0 * math.exp(-dt * 12.0)
+                  sig = amp * env * math.sin(2.0 * math.pi * freq * dt)
+                  if dt < 0.06:
+                      sig += amp * 0.4 * (1.0 - dt / 0.06) * random.uniform(-1.0, 1.0)
+                  buf_l[i] += sig
+                  buf_r[i] += sig
+
+          def add_pop(t_start, pitch=680.0, amp=0.22, pan=0.0):
+              start = max(0, int(t_start * SR))
+              end = min(N, int((t_start + 0.14) * SR))
+              for i in range(start, end):
+                  dt = (i - start) / SR
+                  env = math.exp(-dt * 28.0)
+                  freq = pitch * (1.0 + 0.6 * math.exp(-dt * 45.0))
+                  sig = amp * env * math.sin(2.0 * math.pi * freq * dt)
+                  buf_l[i] += sig * (0.7 - 0.3 * pan)
+                  buf_r[i] += sig * (0.7 + 0.3 * pan)
+
+          # Sync SFX to Exact Shot Transitions (Frames 150, 300, 460, 610, 770, 930 @ 30fps)
+          add_impact(0.15, dur=1.6, amp=0.52)
+          for idx, t_cut in enumerate([5.0, 10.0, 15.33, 20.33, 25.67, 31.0]):
+              add_whoosh(t_cut, dur=0.72, amp=0.38, pan=(-0.4 if idx % 2 == 0 else 0.4))
+
+          # Dramatic Impacts on Key Story Beats (Brain Reveal, Rift Surge, Collision)
+          add_impact(10.05, dur=1.5, amp=0.55)
+          add_impact(20.35, dur=1.8, amp=0.62)
+          add_impact(25.70, dur=1.6, amp=0.58)
+
+          # Neural / Time-Desync Pops during Shots 3 & 4 (11s..19.5s)
+          for idx, t_pop in enumerate([11.2, 12.1, 13.4, 14.3, 16.0, 16.9, 17.8, 18.7, 19.4]):
+              add_pop(t_pop, pitch=520.0 + (idx % 3) * 180.0, amp=0.20, pan=(-0.5 if idx % 2 == 0 else 0.5))
+
+          with wave.open("sfx_track.wav", "w") as wf:
+              wf.setnchannels(2)
+              wf.setsampwidth(2)
+              wf.setframerate(SR)
+              frames = bytearray()
+              for i in range(N):
+                  l = int(max(-0.98, min(0.98, math.tanh(buf_l[i]))) * 32767)
+                  r = int(max(-0.98, min(0.98, math.tanh(buf_r[i]))) * 32767)
+                  frames.extend(struct.pack("<hh", l, r))
+              wf.writeframes(frames)
+
+          print("SUCCESS: Generated sfx_track.wav (36.0s, 48kHz stereo)")
+          EOF
+          python3 generate_sfx.py
+
+      - name: Upload Prepared Project & SFX Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: prepared-scene
+          name: prepared-project
           path: |
-            output/scene.blend
-            output/scene_metadata.json
-            output/asset_manifest.json
-            output/collision_audit.txt
-            scripts/pipeline.py
-          if-no-files-found: error
-          retention-days: 2
+            project.blend
+            sfx_track.wav
+          retention-days: 1
 
-  render-batch:
-    name: "Job 1 — Render batch ${{ matrix.batch.id }}"
-    needs: prepare-scene
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
+  render:
+    name: "2. Render Chunk ${{ matrix.chunk }}/9"
+    needs: prepare
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 4
-      matrix: ${{ fromJSON(needs.prepare-scene.outputs.matrix) }}
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
-      - name: Restore Blender 5.2.3 cache
+      - name: Restore Blender 5.2.3 Cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.BLENDER_DIR }}
-          key: blender-${{ runner.os }}-${{ env.BLENDER_VERSION }}-linux-x64
+          path: /tmp/blender
+          key: blender-5.2.3-linux-x64-v1
 
-      - name: Check Blender cache
+      - name: Ensure Blender 5.2.3 & Shared Libraries
         run: |
-          test -x "$BLENDER_DIR/blender" || { echo "Blender cache unavailable"; exit 1; }
-          "$BLENDER_DIR/blender" --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa libxxf86vm1 libxfixes3
+          if [ ! -x "/tmp/blender/blender" ]; then
+            mkdir -p /tmp/blender
+            curl -fL --retry 3 -o /tmp/blender.tar.xz "${BLENDER_URL}"
+            tar -xf /tmp/blender.tar.xz -C /tmp/blender --strip-components=1
+            rm -f /tmp/blender.tar.xz
+          fi
 
-      - uses: actions/download-artifact@v4
+      - name: Download Prepared project.blend
+        uses: actions/download-artifact@v4
         with:
-          name: prepared-scene
-          path: work
+          name: prepared-project
 
-      - name: Render frame batch with Cycles
-        env:
-          SCALE: ${{ inputs.resolution_scale }}
+      - name: Render Assigned Frame Chunk (Cycles CPU + OIDN)
         run: |
-          mkdir -p work/output/frames
-          "$BLENDER_DIR/blender" --background work/output/scene.blend \
-            --python work/scripts/pipeline.py -- render \
-            ${{ matrix.batch.start }} ${{ matrix.batch.end }} ${{ inputs.samples }} "$SCALE" \
-            2>&1 | tee "work/render-${{ matrix.batch.id }}.log"
+          CHUNK=${{ matrix.chunk }}
+          PER_CHUNK=$(( TOTAL_FRAMES / CHUNKS ))
+          START=$(( CHUNK * PER_CHUNK + 1 ))
+          if [ "$CHUNK" -eq $(( CHUNKS - 1 )) ]; then
+            END=$TOTAL_FRAMES
+          else
+            END=$(( (CHUNK + 1) * PER_CHUNK ))
+          fi
+          echo "Rendering Chunk $CHUNK: Frames $START to $END"
+          mkdir -p frames
+          /tmp/blender/blender -b project.blend \
+            -o //frames/frame_#### \
+            -F PNG \
+            -s "$START" -e "$END" \
+            -a
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Rendered PNG Chunk
+        uses: actions/upload-artifact@v4
         with:
-          name: frames-${{ matrix.batch.id }}
-          path: work/output/frames/frame_*.png
-          if-no-files-found: error
-          retention-days: 2
+          name: frames-chunk-${{ matrix.chunk }}
+          path: frames/*.png
+          retention-days: 1
 
-  merge-video:
-    name: "Job 2 — FFmpeg MP4 assembly"
-    needs: [prepare-scene, render-batch]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+  merge:
+    name: "3. Merge Frames & Audio into Final MP4"
+    needs: [prepare, render]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
+      - name: Download SFX Audio
+        uses: actions/download-artifact@v4
         with:
-          pattern: frames-*
-          path: output/frames
+          name: prepared-project
+          path: audio
+
+      - name: Download All 10 Frame Chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          path: all_frames
           merge-multiple: true
 
-      - name: Install FFmpeg
+      - name: Encode final_video.mp4 (H.264, yuv420p) with FFmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          ls -1 all_frames/frame_*.png | wc -l
+          ffmpeg -y \
+            -framerate "${FPS}" \
+            -start_number 1 \
+            -i all_frames/frame_%04d.png \
+            -i audio/sfx_track.wav \
+            -c:v libx264 \
+            -profile:v high \
+            -pix_fmt yuv420p \
+            -crf 18 \
+            -preset slow \
+            -c:a aac \
+            -b:a 192k \
+            -movflags +faststart \
+            -shortest \
+            final_video.mp4
 
-      - name: Fetch audio URL or find audio/ file
-        env:
-          AUDIO_URL: ${{ inputs.audio_url }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p output
-          if [[ -n "$AUDIO_URL" ]]; then
-            curl -fL --retry 3 -A "Mozilla/5.0" "$AUDIO_URL" -o output/audio_input
-            echo "AUDIO_PATH=output/audio_input" >> "$GITHUB_ENV"
-          else
-            P="$(find audio -maxdepth 1 -type f \\( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.ogg' \\) 2>/dev/null | sort | head -n1 || true)"
-            echo "AUDIO_PATH=$P" >> "$GITHUB_ENV"
-          fi
-
-      - name: Validate frame count and encode MP4
-        env:
-          DURATION: ${{ inputs.duration_seconds }}
-          FPS: ${{ inputs.fps }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TOTAL="$(python3 -c "print(round(float('$DURATION')*int('$FPS')))")"
-          COUNT="$(find output/frames -maxdepth 1 -type f -name 'frame_*.png' | wc -l)"
-          echo "Expected $TOTAL frames; found $COUNT"
-          [[ "$COUNT" -eq "$TOTAL" ]] || { echo "Frame count mismatch"; exit 1; }
-
-          if [[ -n "${AUDIO_PATH:-}" && -f "$AUDIO_PATH" ]]; then
-            ffmpeg -y -framerate "$FPS" -start_number 1 -i output/frames/frame_%06d.png -i "$AUDIO_PATH" \
-              -filter_complex "[0:v]tpad=stop_mode=clone:stop_duration=$DURATION[v];[1:a]apad=pad_dur=$DURATION[a]" \
-              -map "[v]" -map "[a]" -t "$DURATION" \
-              -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p \
-              -c:a aac -b:a 192k -shortest -movflags +faststart output/final_story.mp4
-          else
-            ffmpeg -y -framerate "$FPS" -start_number 1 -i output/frames/frame_%06d.png \
-              -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000 \
-              -filter_complex "[0:v]tpad=stop_mode=clone:stop_duration=$DURATION[v];[1:a]apad=pad_dur=$DURATION[a]" \
-              -map "[v]" -map "[a]" -t "$DURATION" \
-              -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p \
-              -c:a aac -b:a 192k -shortest -movflags +faststart output/final_story.mp4
-          fi
-          ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,sample_rate \
-            -of json output/final_story.mp4 | tee output/video_metadata.json
-          test -s output/final_story.mp4
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload Final Video Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: final-story-mp4
-          path: |
-            output/final_story.mp4
-            output/video_metadata.json
-          if-no-files-found: error
-          retention-days: 14
+          name: final-video-dua-dunia
+          path: final_video.mp4
+          retention-days: 7
