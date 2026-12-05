@@ -6,7 +6,7 @@ on:
       samples:
         description: "Cycles Samples (24-32)"
         required: false
-        default: "28"
+        default: "24"
         type: string
 
 env:
@@ -14,7 +14,7 @@ env:
   BLENDER_URL: "https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
   TOTAL_FRAMES: "1080"
   FPS: "30"
-  CHUNKS: "10"
+  CHUNKS: "26"
 
 jobs:
   prepare:
