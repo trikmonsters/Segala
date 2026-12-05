@@ -1,4 +1,4 @@
-name: Render 3D Cinematic - Hidup di Dua Dunia (Blender 5.2.3 Cycles)
+name: Render 3D Cinematic AAA - Hidup di Dua Dunia (35s, 25 Batch)
 
 on:
   workflow_dispatch:
@@ -6,29 +6,28 @@ on:
       samples:
         description: "Cycles Samples (24-32)"
         required: false
-        default: "24"
+        default: "28"
         type: string
 
 env:
   BLENDER_VERSION: "5.2.3"
   BLENDER_URL: "https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-  TOTAL_FRAMES: "1080"
+  TOTAL_FRAMES: "1050"
   FPS: "30"
-  CHUNKS: "26"
+  BATCHES: "25"
 
 jobs:
   prepare:
-    name: "1. Prepare Assets, Scene & SFX"
+    name: "1. Prepare Architectural Scene, Assets & SFX"
     runs-on: ubuntu-latest
     steps:
       - name: Cache Blender 5.2.3 Linux x64
-        id: cache-blender
         uses: actions/cache@v4
         with:
           path: /tmp/blender
           key: blender-5.2.3-linux-x64-v1
 
-      - name: Install Blender 5.2.3 & System Libraries
+      - name: Install Blender 5.2.3 & Shared Libraries
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa libxxf86vm1 libxfixes3 unzip jq curl
@@ -40,105 +39,113 @@ jobs:
           fi
           /tmp/blender/blender --version
 
-      - name: Download Verified 3D Assets, HDRI & PBR Textures
+      - name: Download Verified 3D Assets, Night HDRI & PBR Textures
         env:
           SKETCHFAB_API_TOKEN: ${{ secrets.SKETCHFAB_API_TOKEN }}
         run: |
-          mkdir -p assets/hdri assets/models/marble_bust_01/textures \
-                   assets/models/ornate_mirror_01/textures \
-                   assets/models/vintage_pocket_watch/textures \
-                   assets/models/desk_lamp_arm_01/textures \
-                   assets/models/khronos assets/models/sketchfab \
-                   assets/textures/wood assets/textures/marble
+          mkdir -p assets/hdri assets/models/khronos assets/models/sketchfab \
+                   assets/textures/wood assets/textures/marble assets/textures/plaster assets/textures/metal
+
+          for m in marble_bust_01 ornate_mirror_01 vintage_pocket_watch desk_lamp_arm_01 \
+                   WoodenTable_01 wooden_bookshelf_worn ArmChair_01 alarm_clock_01 \
+                   Television_01 book_encyclopedia_set_01; do
+            mkdir -p "assets/models/${m}/textures"
+          done
 
           dl() {
-            local url="$1"
-            local out="$2"
-            echo "Downloading $out ..."
-            curl -fL --retry 3 --connect-timeout 20 -sS -o "$out" "$url" || echo "WARN: Failed to download $url (fallback ready)"
+            curl -fL --retry 3 --connect-timeout 20 -sS -o "$2" "$1" || echo "WARN: Failed $1 (fallback ready)"
           }
 
-          # 1. Poly Haven HDRI (Neon Photostudio 2K)
-          dl "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/neon_photostudio_2k.hdr" \
-             "assets/hdri/neon_photostudio_2k.hdr"
+          # 1. Poly Haven Moody Night HDRI
+          dl "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/dikhololo_night_2k.hdr" \
+             "assets/hdri/dikhololo_night_2k.hdr"
 
-          # 2. Poly Haven: Marble Bust 01 (.blend + textures)
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/marble_bust_01/marble_bust_01_1k.blend" \
-             "assets/models/marble_bust_01/marble_bust_01_1k.blend"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/marble_bust_01/marble_bust_01_mask_1k.png" \
-             "assets/models/marble_bust_01/textures/marble_bust_01_mask_1k.png"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/marble_bust_01/marble_bust_01_nor_gl_1k.exr" \
-             "assets/models/marble_bust_01/textures/marble_bust_01_nor_gl_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_diff_1k.jpg" \
-             "assets/models/marble_bust_01/textures/marble_bust_01_diff_1k.jpg"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_rough_1k.jpg" \
-             "assets/models/marble_bust_01/textures/marble_bust_01_rough_1k.jpg"
+          # 2. Poly Haven Models (.blend + exact PBR texture includes)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/marble_bust_01/marble_bust_01_1k.blend" "assets/models/marble_bust_01/marble_bust_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/marble_bust_01/marble_bust_01_mask_1k.png" "assets/models/marble_bust_01/textures/marble_bust_01_mask_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/marble_bust_01/marble_bust_01_nor_gl_1k.exr" "assets/models/marble_bust_01/textures/marble_bust_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_diff_1k.jpg" "assets/models/marble_bust_01/textures/marble_bust_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/marble_bust_01/marble_bust_01_rough_1k.jpg" "assets/models/marble_bust_01/textures/marble_bust_01_rough_1k.jpg"
 
-          # 3. Poly Haven: Ornate Mirror 01 (.blend + textures)
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/ornate_mirror_01/ornate_mirror_01_1k.blend" \
-             "assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_metallic_1k.exr" \
-             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_metallic_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_nor_gl_1k.exr" \
-             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_nor_gl_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_diff_1k.jpg" \
-             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_diff_1k.jpg"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_roughness_1k.jpg" \
-             "assets/models/ornate_mirror_01/textures/ornate_mirror_01_roughness_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/ornate_mirror_01/ornate_mirror_01_1k.blend" "assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_metallic_1k.exr" "assets/models/ornate_mirror_01/textures/ornate_mirror_01_metallic_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ornate_mirror_01/ornate_mirror_01_nor_gl_1k.exr" "assets/models/ornate_mirror_01/textures/ornate_mirror_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_diff_1k.jpg" "assets/models/ornate_mirror_01/textures/ornate_mirror_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ornate_mirror_01/ornate_mirror_01_roughness_1k.jpg" "assets/models/ornate_mirror_01/textures/ornate_mirror_01_roughness_1k.jpg"
 
-          # 4. Poly Haven: Vintage Pocket Watch (.blend + textures)
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/vintage_pocket_watch/vintage_pocket_watch_1k.blend" \
-             "assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_rough_1k.exr" \
-             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_rough_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_metal_1k.exr" \
-             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_metal_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_nor_gl_1k.exr" \
-             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_nor_gl_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/vintage_pocket_watch/vintage_pocket_watch_diff_1k.jpg" \
-             "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/vintage_pocket_watch/vintage_pocket_watch_1k.blend" "assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_rough_1k.exr" "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_metal_1k.exr" "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_metal_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/vintage_pocket_watch/vintage_pocket_watch_nor_gl_1k.exr" "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/vintage_pocket_watch/vintage_pocket_watch_diff_1k.jpg" "assets/models/vintage_pocket_watch/textures/vintage_pocket_watch_diff_1k.jpg"
 
-          # 5. Poly Haven: Desk Lamp Arm 01 (.blend + textures)
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend" \
-             "assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_metal_1k.exr" \
-             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_metal_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/desk_lamp_arm_01/desk_lamp_arm_01_mask01_1k.png" \
-             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_mask01_1k.png"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_rough_1k.exr" \
-             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_rough_1k.exr"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/desk_lamp_arm_01/desk_lamp_arm_01_diff_1k.jpg" \
-             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_diff_1k.jpg"
-          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_1k.exr" \
-             "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend" "assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_metal_1k.exr" "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_metal_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/desk_lamp_arm_01/desk_lamp_arm_01_mask01_1k.png" "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_mask01_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_rough_1k.exr" "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/desk_lamp_arm_01/desk_lamp_arm_01_diff_1k.jpg" "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_1k.exr" "assets/models/desk_lamp_arm_01/textures/desk_lamp_arm_01_nor_gl_1k.exr"
 
-          # 6. GitHub (KhronosGroup): Sci-Fi Damaged Helmet (.glb)
-          dl "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb" \
-             "assets/models/khronos/DamagedHelmet.glb"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/WoodenTable_01/WoodenTable_01_1k.blend" "assets/models/WoodenTable_01/WoodenTable_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/WoodenTable_01/WoodenTable_01_roughness_1k.jpg" "assets/models/WoodenTable_01/textures/WoodenTable_01_roughness_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/WoodenTable_01/WoodenTable_01_metallic_1k.exr" "assets/models/WoodenTable_01/textures/WoodenTable_01_metallic_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/WoodenTable_01/WoodenTable_01_nor_gl_1k.exr" "assets/models/WoodenTable_01/textures/WoodenTable_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/WoodenTable_01/WoodenTable_01_diff_1k.jpg" "assets/models/WoodenTable_01/textures/WoodenTable_01_diff_1k.jpg"
 
-          # 7. AmbientCG PBR Textures (World 1 Wood & World 2 Marble)
-          dl "https://ambientcg.com/get?file=WoodFloor051_1K-JPG.zip" "assets/textures/wood.zip"
-          if [ -s "assets/textures/wood.zip" ]; then
-            unzip -oq assets/textures/wood.zip -d assets/textures/wood || true
-          fi
-          dl "https://ambientcg.com/get?file=Marble012_1K-JPG.zip" "assets/textures/marble.zip"
-          if [ -s "assets/textures/marble.zip" ]; then
-            unzip -oq assets/textures/marble.zip -d assets/textures/marble || true
-          fi
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/wooden_bookshelf_worn/wooden_bookshelf_worn_1k.blend" "assets/models/wooden_bookshelf_worn/wooden_bookshelf_worn_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/wooden_bookshelf_worn/wooden_bookshelf_worn_rough_1k.exr" "assets/models/wooden_bookshelf_worn/textures/wooden_bookshelf_worn_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/wooden_bookshelf_worn/wooden_bookshelf_worn_nor_gl_1k.exr" "assets/models/wooden_bookshelf_worn/textures/wooden_bookshelf_worn_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/wooden_bookshelf_worn/wooden_bookshelf_worn_metal_1k.exr" "assets/models/wooden_bookshelf_worn/textures/wooden_bookshelf_worn_metal_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/wooden_bookshelf_worn/wooden_bookshelf_worn_diff_1k.jpg" "assets/models/wooden_bookshelf_worn/textures/wooden_bookshelf_worn_diff_1k.jpg"
 
-          # 8. Sketchfab API Downloads (Human Brain & Transparent Glass Hourglass)
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/ArmChair_01/ArmChair_01_1k.blend" "assets/models/ArmChair_01/ArmChair_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ArmChair_01/Armchair_01_diff_1k.jpg" "assets/models/ArmChair_01/textures/Armchair_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ArmChair_01/Armchair_01_metallic_1k.exr" "assets/models/ArmChair_01/textures/Armchair_01_metallic_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/ArmChair_01/Armchair_01_nor_gl_1k.exr" "assets/models/ArmChair_01/textures/Armchair_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/ArmChair_01/Armchair_01_roughness_1k.jpg" "assets/models/ArmChair_01/textures/Armchair_01_roughness_1k.jpg"
+
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/alarm_clock_01/alarm_clock_01_1k.blend" "assets/models/alarm_clock_01/alarm_clock_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/alarm_clock_01/alarm_clock_01_nor_gl_1k.exr" "assets/models/alarm_clock_01/textures/alarm_clock_01_nor_gl_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/alarm_clock_01/alarm_clock_01_rough_1k.exr" "assets/models/alarm_clock_01/textures/alarm_clock_01_rough_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/alarm_clock_01/alarm_clock_01_diff_1k.jpg" "assets/models/alarm_clock_01/textures/alarm_clock_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/alarm_clock_01/alarm_clock_01_metal_1k.exr" "assets/models/alarm_clock_01/textures/alarm_clock_01_metal_1k.exr"
+
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/Television_01/Television_01_1k.blend" "assets/models/Television_01/Television_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/Television_01/Television_01_metallic_1k.exr" "assets/models/Television_01/textures/Television_01_metallic_1k.exr"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/Television_01/Television_01_diff_1k.jpg" "assets/models/Television_01/textures/Television_01_diff_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/Television_01/Television_01_roughness_1k.jpg" "assets/models/Television_01/textures/Television_01_roughness_1k.jpg"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/exr/1k/Television_01/Television_01_nor_gl_1k.exr" "assets/models/Television_01/textures/Television_01_nor_gl_1k.exr"
+
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/blend/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_1k.blend" "assets/models/book_encyclopedia_set_01/book_encyclopedia_set_01_1k.blend"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_paper_nor_gl_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_paper_nor_gl_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_cover_roughness_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_cover_roughness_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_cover_nor_gl_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_cover_nor_gl_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_paper_diff_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_paper_diff_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_paper_roughness_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_paper_roughness_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_cover_metallic_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_cover_metallic_1k.png"
+          dl "https://dl.polyhaven.org/file/ph-assets/Models/png/1k/book_encyclopedia_set_01/book_encyclopedia_set_01_cover_diff_1k.png" "assets/models/book_encyclopedia_set_01/textures/book_encyclopedia_set_01_cover_diff_1k.png"
+
+          # 3. GitHub (KhronosGroup): Sci-Fi Helmet & Cybernetic Humanoid (BrainStem)
+          dl "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb" "assets/models/khronos/DamagedHelmet.glb"
+          dl "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/BrainStem/glTF-Binary/BrainStem.glb" "assets/models/khronos/BrainStem.glb"
+
+          # 4. AmbientCG Architectural PBR Textures
+          for pair in "WoodFloor051:wood" "Marble012:marble" "Plaster001:plaster" "Metal032:metal"; do
+            id="${pair%%:*}"
+            dir="${pair##*:}"
+            dl "https://ambientcg.com/get?file=${id}_1K-JPG.zip" "assets/textures/${dir}.zip"
+            [ -s "assets/textures/${dir}.zip" ] && unzip -oq "assets/textures/${dir}.zip" -d "assets/textures/${dir}" || true
+          done
+
+          # 5. Sketchfab API Models (Human Brain & Transparent Glass Hourglass)
           dl_sketchfab() {
             local uid="$1"
             local name="$2"
-            if [ -z "${SKETCHFAB_API_TOKEN}" ]; then
-              echo "INFO: SKETCHFAB_API_TOKEN not set; skipping $name ($uid), will use procedural fallback."
-              return 0
-            fi
+            [ -z "${SKETCHFAB_API_TOKEN}" ] && return 0
             local resp
             resp=$(curl -sS -H "Authorization: Token ${SKETCHFAB_API_TOKEN}" "https://api.sketchfab.com/v3/models/${uid}/download" || true)
-            local glb_url
+            local glb_url gltf_url
             glb_url=$(echo "$resp" | jq -r '.glb.url // empty' 2>/dev/null || true)
-            local gltf_url
             gltf_url=$(echo "$resp" | jq -r '.gltf.url // empty' 2>/dev/null || true)
             if [ -n "$glb_url" ]; then
               curl -fL --retry 3 -sS -o "assets/models/sketchfab/${name}.glb" "$glb_url" || true
@@ -146,15 +153,12 @@ jobs:
               mkdir -p "assets/models/sketchfab/${name}"
               curl -fL --retry 3 -sS -o "assets/models/sketchfab/${name}.zip" "$gltf_url" || true
               unzip -oq "assets/models/sketchfab/${name}.zip" -d "assets/models/sketchfab/${name}" || true
-            else
-              echo "WARN: Sketchfab download unavailable for $name ($uid), fallback ready."
             fi
           }
-
           dl_sketchfab "25f3bc023b29466bb9d4041b04539db1" "human_brain"
           dl_sketchfab "4249e12fc0904c28886ea688daced98c" "glass_hourglass"
 
-      - name: Write Blender Scene Builder (scene.py)
+      - name: Write Complex Cinematic Scene Builder (scene.py)
         run: |
           cat << 'EOF' > scene.py
           import bpy
@@ -162,10 +166,10 @@ jobs:
           import os
           import glob
           import random
-          from mathutils import Vector, Euler
+          from mathutils import Vector
 
           SAMPLES = int(os.environ.get("RENDER_SAMPLES", "28"))
-          TOTAL_FRAMES = int(os.environ.get("TOTAL_FRAMES", "1080"))
+          TOTAL_FRAMES = int(os.environ.get("TOTAL_FRAMES", "1050"))
           FPS = int(os.environ.get("FPS", "30"))
 
           def enable_nodes(datablock):
@@ -236,11 +240,11 @@ jobs:
                   scene.view_settings.look = 'AgX - High Contrast'
               except Exception:
                   scene.view_settings.look = 'None'
-              scene.view_settings.exposure = 0.15
+              scene.view_settings.exposure = -0.15
 
           def setup_world_hdri(hdri_path):
               scene = bpy.context.scene
-              world = bpy.data.worlds.new("DualWorldsEnv")
+              world = bpy.data.worlds.new("MoodyNightWorld")
               scene.world = world
               enable_nodes(world)
               nt = world.node_tree
@@ -248,42 +252,34 @@ jobs:
 
               out = nt.nodes.new("ShaderNodeOutputWorld")
               bg = nt.nodes.new("ShaderNodeBackground")
-              bg.inputs["Strength"].default_value = 0.45
+              bg.inputs["Strength"].default_value = 0.16
 
               if os.path.isfile(hdri_path) and os.path.getsize(hdri_path) > 10000:
                   env = nt.nodes.new("ShaderNodeTexEnvironment")
                   env.image = bpy.data.images.load(hdri_path, check_existing=True)
-                  mapping = nt.nodes.new("ShaderNodeMapping")
-                  mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(35))
-                  texcoord = nt.nodes.new("ShaderNodeTexCoord")
-                  nt.links.new(texcoord.outputs["Generated"], mapping.inputs["Vector"])
-                  nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
                   nt.links.new(env.outputs["Color"], bg.inputs["Color"])
               else:
-                  bg.inputs["Color"].default_value = (0.02, 0.03, 0.05, 1.0)
+                  bg.inputs["Color"].default_value = (0.01, 0.015, 0.025, 1.0)
 
               nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
           def auto_normalize_objects(objs, name, target_size=1.0, align_bottom=False):
-              # Remove cameras and lights imported from asset
               meshes = []
               for obj in list(objs):
                   if obj.type in ('CAMERA', 'LIGHT'):
                       bpy.data.objects.remove(obj, do_unlink=True)
                   elif obj.type == 'MESH':
                       meshes.append(obj)
-
               if not meshes:
                   return None
 
               depsgraph = bpy.context.evaluated_depsgraph_get()
               min_v = Vector((1e9, 1e9, 1e9))
               max_v = Vector((-1e9, -1e9, -1e9))
-
               for m in meshes:
-                  eval_obj = m.evaluated_get(depsgraph)
-                  for corner in eval_obj.bound_box:
-                      wc = eval_obj.matrix_world @ Vector(corner)
+                  ev = m.evaluated_get(depsgraph)
+                  for corner in ev.bound_box:
+                      wc = ev.matrix_world @ Vector(corner)
                       min_v.x = min(min_v.x, wc.x)
                       min_v.y = min(min_v.y, wc.y)
                       min_v.z = min(min_v.z, wc.z)
@@ -304,31 +300,30 @@ jobs:
 
               top_level = [o for o in objs if o.name in bpy.data.objects and (o.parent is None or o.parent not in objs)]
               for o in top_level:
-                  world_mat = o.matrix_world.copy()
+                  wm = o.matrix_world.copy()
                   o.parent = pivot
-                  o.matrix_world = world_mat
+                  o.matrix_world = wm
                   o.location = (o.location - center) * scale_factor
                   o.scale = o.scale * scale_factor
-
               return pivot
 
-          def import_blend_asset(blend_path, name, target_size=1.0, align_bottom=False):
-              if not os.path.isfile(blend_path) or os.path.getsize(blend_path) < 1000:
+          def import_blend(path, name, target_size=1.0, align_bottom=False):
+              if not os.path.isfile(path) or os.path.getsize(path) < 1000:
                   return None
               try:
-                  with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
-                      data_to.objects = [o for o in data_from.objects]
+                  with bpy.data.libraries.load(path, link=False) as (df, dt):
+                      dt.objects = [o for o in df.objects]
                   imported = []
-                  for obj in data_to.objects:
+                  for obj in dt.objects:
                       if obj is not None:
                           bpy.context.collection.objects.link(obj)
                           imported.append(obj)
                   return auto_normalize_objects(imported, name, target_size, align_bottom)
               except Exception as e:
-                  print(f"WARN: Failed loading blend {blend_path}: {e}")
+                  print(f"WARN: blend import failed {path}: {e}")
                   return None
 
-          def import_gltf_asset(path_or_dir, name, target_size=1.0, align_bottom=False):
+          def import_gltf(path_or_dir, name, target_size=1.0, align_bottom=False):
               target = None
               if os.path.isfile(path_or_dir) and os.path.getsize(path_or_dir) > 1000:
                   target = path_or_dir
@@ -345,15 +340,14 @@ jobs:
                   imported = list(set(bpy.data.objects) - before)
                   return auto_normalize_objects(imported, name, target_size, align_bottom)
               except Exception as e:
-                  print(f"WARN: Failed loading gltf {target}: {e}")
+                  print(f"WARN: gltf import failed {target}: {e}")
                   return None
 
-          def make_pbr_material(name, base_color=(0.5, 0.5, 0.5, 1.0), metallic=0.0, roughness=0.4,
-                                emission_color=None, emission_strength=0.0, transmission=0.0, ior=1.45):
+          def make_pbr_mat(name, base_color=(0.5, 0.5, 0.5, 1.0), metallic=0.0, roughness=0.4,
+                           emission_color=None, emission_strength=0.0, transmission=0.0, ior=1.45):
               mat = bpy.data.materials.new(name)
               enable_nodes(mat)
-              nt = mat.node_tree
-              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf = mat.node_tree.nodes.get("Principled BSDF")
               bsdf.inputs["Base Color"].default_value = base_color
               bsdf.inputs["Metallic"].default_value = metallic
               bsdf.inputs["Roughness"].default_value = roughness
@@ -365,373 +359,521 @@ jobs:
                   bsdf.inputs["Emission Strength"].default_value = emission_strength
               return mat
 
-          def make_textured_floor_mat(name, tex_dir, fallback_color, roughness_mult=1.0, uv_scale=4.0):
+          def make_textured_mat(name, tex_dir, fallback_color, tint=(1.0, 1.0, 1.0),
+                                metallic=0.0, roughness_bias=0.0, uv_scale=4.0, normal_str=0.8):
               mat = bpy.data.materials.new(name)
               enable_nodes(mat)
               nt = mat.node_tree
               bsdf = nt.nodes.get("Principled BSDF")
               bsdf.inputs["Base Color"].default_value = fallback_color
-              bsdf.inputs["Roughness"].default_value = 0.35 * roughness_mult
+              bsdf.inputs["Metallic"].default_value = metallic
+              bsdf.inputs["Roughness"].default_value = max(0.05, min(0.95, 0.4 + roughness_bias))
 
-              texcoord = nt.nodes.new("ShaderNodeTexCoord")
-              mapping = nt.nodes.new("ShaderNodeMapping")
-              mapping.inputs["Scale"].default_value = (uv_scale, uv_scale, 1.0)
-              nt.links.new(texcoord.outputs["UV"], mapping.inputs["Vector"])
+              tc = nt.nodes.new("ShaderNodeTexCoord")
+              mp = nt.nodes.new("ShaderNodeMapping")
+              mp.inputs["Scale"].default_value = (uv_scale, uv_scale, uv_scale)
+              nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
 
-              def find_map(patterns):
-                  for p in patterns:
+              def find_map(pats):
+                  for p in pats:
                       hits = glob.glob(os.path.join(tex_dir, f"*{p}*"))
                       if hits:
                           return hits[0]
                   return None
 
-              col_path = find_map(["Color.jpg", "Color.png"])
-              rough_path = find_map(["Roughness.jpg", "Roughness.png"])
-              nor_path = find_map(["NormalGL.jpg", "NormalGL.png"])
+              col_p = find_map(["Color.jpg", "Color.png"])
+              rgh_p = find_map(["Roughness.jpg", "Roughness.png"])
+              nor_p = find_map(["NormalGL.jpg", "NormalGL.png"])
 
-              if col_path:
+              if col_p:
                   t = nt.nodes.new("ShaderNodeTexImage")
-                  t.image = bpy.data.images.load(col_path, check_existing=True)
-                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
-                  nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
-              if rough_path:
+                  t.projection = 'BOX'
+                  t.projection_blend = 0.2
+                  t.image = bpy.data.images.load(col_p, check_existing=True)
+                  nt.links.new(mp.outputs["Vector"], t.inputs["Vector"])
+                  mix = nt.nodes.new("ShaderNodeMix")
+                  mix.data_type = 'RGBA'
+                  mix.blend_type = 'MULTIPLY'
+                  mix.inputs["Factor"].default_value = 1.0
+                  mix.inputs["B"].default_value = (tint[0], tint[1], tint[2], 1.0)
+                  nt.links.new(t.outputs["Color"], mix.inputs["A"])
+                  nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+              if rgh_p:
                   t = nt.nodes.new("ShaderNodeTexImage")
-                  t.image = bpy.data.images.load(rough_path, check_existing=True)
+                  t.projection = 'BOX'
+                  t.image = bpy.data.images.load(rgh_p, check_existing=True)
                   t.image.colorspace_settings.name = 'Non-Color'
-                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                  nt.links.new(mp.outputs["Vector"], t.inputs["Vector"])
                   nt.links.new(t.outputs["Color"], bsdf.inputs["Roughness"])
-              if nor_path:
+              if nor_p:
                   t = nt.nodes.new("ShaderNodeTexImage")
-                  t.image = bpy.data.images.load(nor_path, check_existing=True)
+                  t.projection = 'BOX'
+                  t.image = bpy.data.images.load(nor_p, check_existing=True)
                   t.image.colorspace_settings.name = 'Non-Color'
                   nm = nt.nodes.new("ShaderNodeNormalMap")
-                  nm.inputs["Strength"].default_value = 0.7
-                  nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                  nm.inputs["Strength"].default_value = normal_str
+                  nt.links.new(mp.outputs["Vector"], t.inputs["Vector"])
                   nt.links.new(t.outputs["Color"], nm.inputs["Color"])
                   nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
               return mat
 
-          def create_fallback_brain(name):
-              pivot = bpy.data.objects.new(name, None)
-              bpy.context.collection.objects.link(pivot)
-              # Two detailed displaced organic hemispheres
-              for side, col in [(-0.18, (0.95, 0.55, 0.30, 1.0)), (0.18, (0.20, 0.85, 1.0, 1.0))]:
-                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=0.28, location=(side, 0, 0))
-                  hemi = bpy.context.active_object
-                  hemi.scale = (0.78, 1.15, 0.92)
-                  bpy.ops.object.shade_smooth()
-                  disp = hemi.modifiers.new("Sulci", 'DISPLACE')
-                  tex = bpy.data.textures.new(f"BrainTex_{side}", type='MARBLE')
-                  tex.noise_scale = 0.22
-                  disp.texture = tex
-                  disp.strength = 0.045
-                  mat = make_pbr_material(f"BrainFallbackMat_{side}", base_color=col, roughness=0.25,
-                                          emission_color=col, emission_strength=1.4)
-                  hemi.data.materials.append(mat)
-                  hemi.parent = pivot
-              return pivot
-
-          def create_fallback_hourglass(name):
-              pivot = bpy.data.objects.new(name, None)
-              bpy.context.collection.objects.link(pivot)
-              glass_mat = make_pbr_material("FallbackGlass", base_color=(0.85, 0.95, 1.0, 1.0),
-                                            roughness=0.05, transmission=0.95, ior=1.5)
-              gold_mat = make_pbr_material("FallbackGold", base_color=(0.9, 0.7, 0.25, 1.0),
-                                           metallic=0.95, roughness=0.2)
-              for z in (-0.22, 0.22):
-                  bpy.ops.mesh.primitive_cone_add(vertices=32, radius1=0.16, radius2=0.02, depth=0.35,
-                                                  location=(0, 0, z))
-                  c = bpy.context.active_object
-                  if z > 0:
-                      c.rotation_euler = (math.pi, 0, 0)
-                  bpy.ops.object.shade_smooth()
-                  c.data.materials.append(glass_mat)
-                  c.parent = pivot
-                  bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.19, depth=0.04, location=(0, 0, z * 1.9))
-                  cap = bpy.context.active_object
-                  cap.data.materials.append(gold_mat)
-                  cap.parent = pivot
-              return pivot
-
-          def create_fallback_prop(name, color, metallic=0.2, roughness=0.3):
-              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.35)
-              obj = bpy.context.active_object
-              obj.name = name
-              bpy.ops.object.shade_smooth()
-              obj.data.materials.append(make_pbr_material(f"{name}_Mat", base_color=color, metallic=metallic, roughness=roughness))
-              return obj
-
-          def tint_brain_hemispheres(brain_pivot):
-              # Apply subtle warm-vs-cyan shader blend across X axis on the imported Brain
-              mat = bpy.data.materials.new("DualBrainShader")
+          def apply_zack_brain_shader(brain_pivot):
+              # Realistic fleshy-anatomical shader with dark sulci AO & pulsing synaptic veins (NO blowout!)
+              mat = bpy.data.materials.new("ZackAnatomyBrainMat")
               enable_nodes(mat)
               nt = mat.node_tree
               nt.nodes.clear()
+
               out = nt.nodes.new("ShaderNodeOutputMaterial")
               bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-              bsdf.inputs["Roughness"].default_value = 0.28
-              bsdf.inputs["Coat Weight"].default_value = 0.65
-              bsdf.inputs["Coat Roughness"].default_value = 0.12
+              bsdf.inputs["Roughness"].default_value = 0.24
+              bsdf.inputs["Coat Weight"].default_value = 0.85
+              bsdf.inputs["Coat Roughness"].default_value = 0.08
+              if "Subsurface Weight" in bsdf.inputs:
+                  bsdf.inputs["Subsurface Weight"].default_value = 0.35
+                  bsdf.inputs["Subsurface Scale"].default_value = 0.03
 
               geom = nt.nodes.new("ShaderNodeNewGeometry")
               sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-              ramp = nt.nodes.new("ShaderNodeValToRGB")
-              ramp.color_ramp.elements[0].position = 0.44
-              ramp.color_ramp.elements[0].color = (0.95, 0.45, 0.12, 1.0)  # World 1 Warm Amber
-              ramp.color_ramp.elements[1].position = 0.56
-              ramp.color_ramp.elements[1].color = (0.08, 0.78, 1.0, 1.0)   # World 2 Neon Cyan
-
-              map_r = nt.nodes.new("ShaderNodeMapRange")
-              map_r.inputs["From Min"].default_value = -0.35
-              map_r.inputs["From Max"].default_value = 0.35
-
               nt.links.new(geom.outputs["Position"], sep.inputs["Vector"])
-              nt.links.new(sep.outputs["X"], map_r.inputs["Value"])
-              nt.links.new(map_r.outputs["Result"], ramp.inputs["Fac"])
-              nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
-              nt.links.new(ramp.outputs["Color"], bsdf.inputs["Emission Color"])
-              bsdf.inputs["Emission Strength"].default_value = 0.85
+
+              # Split X hemisphere factor: Left=Warm organic amber-rose, Right=Deep cyber indigo-teal
+              map_x = nt.nodes.new("ShaderNodeMapRange")
+              map_x.inputs["From Min"].default_value = -0.18
+              map_x.inputs["From Max"].default_value = 0.18
+              nt.links.new(sep.outputs["X"], map_x.inputs["Value"])
+
+              hemi_ramp = nt.nodes.new("ShaderNodeValToRGB")
+              hemi_ramp.color_ramp.elements[0].position = 0.42
+              hemi_ramp.color_ramp.elements[0].color = (0.34, 0.14, 0.11, 1.0)  # Realistic dark warm tissue
+              hemi_ramp.color_ramp.elements[1].position = 0.58
+              hemi_ramp.color_ramp.elements[1].color = (0.04, 0.15, 0.24, 1.0)  # Deep cyber-neural tissue
+              nt.links.new(map_x.outputs["Result"], hemi_ramp.inputs["Fac"])
+
+              # Ambient Occlusion to deeply accentuate every brain sulcus/fold
+              ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+              ao.samples = 8
+              ao.inputs["Distance"].default_value = 0.09
+              nt.links.new(hemi_ramp.outputs["Color"], ao.inputs["Color"])
+
+              ao_ramp = nt.nodes.new("ShaderNodeValToRGB")
+              ao_ramp.color_ramp.elements[0].position = 0.25
+              ao_ramp.color_ramp.elements[0].color = (0.08, 0.05, 0.06, 1.0)
+              ao_ramp.color_ramp.elements[1].position = 0.90
+              ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+              nt.links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
+
+              mix_col = nt.nodes.new("ShaderNodeMix")
+              mix_col.data_type = 'RGBA'
+              mix_col.blend_type = 'MULTIPLY'
+              mix_col.inputs["Factor"].default_value = 0.9
+              nt.links.new(hemi_ramp.outputs["Color"], mix_col.inputs["A"])
+              nt.links.new(ao_ramp.outputs["Color"], mix_col.inputs["B"])
+              nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+
+              # Thin animated neural-impulse veins (only narrow filaments glow, keeping brain dark & readable)
+              vor = nt.nodes.new("ShaderNodeTexVoronoi")
+              vor.feature = 'DISTANCE_TO_EDGE'
+              vor.inputs["Scale"].default_value = 18.0
+              nt.links.new(geom.outputs["Position"], vor.inputs["Vector"])
+
+              vein_ramp = nt.nodes.new("ShaderNodeValToRGB")
+              vein_ramp.color_ramp.elements[0].position = 0.0
+              vein_ramp.color_ramp.elements[0].color = (1.0, 1.0, 1.0, 1.0)
+              vein_ramp.color_ramp.elements[1].position = 0.065
+              vein_ramp.color_ramp.elements[1].color = (0.0, 0.0, 0.0, 1.0)
+              nt.links.new(vor.outputs["Distance"], vein_ramp.inputs["Fac"])
+
+              em_ramp = nt.nodes.new("ShaderNodeValToRGB")
+              em_ramp.color_ramp.elements[0].position = 0.45
+              em_ramp.color_ramp.elements[0].color = (1.0, 0.35, 0.05, 1.0)  # Amber impulse
+              em_ramp.color_ramp.elements[1].position = 0.55
+              em_ramp.color_ramp.elements[1].color = (0.05, 0.85, 1.0, 1.0)  # Cyan impulse
+              nt.links.new(map_x.outputs["Result"], em_ramp.inputs["Fac"])
+
+              em_mix = nt.nodes.new("ShaderNodeMix")
+              em_mix.data_type = 'RGBA'
+              em_mix.blend_type = 'MULTIPLY'
+              em_mix.inputs["Factor"].default_value = 1.0
+              nt.links.new(em_ramp.outputs["Color"], em_mix.inputs["A"])
+              nt.links.new(vein_ramp.outputs["Color"], em_mix.inputs["B"])
+
+              nt.links.new(em_mix.outputs["Result"], bsdf.inputs["Emission Color"])
+              bsdf.inputs["Emission Strength"].default_value = 2.6
               nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
               for child in brain_pivot.children_recursive:
                   if child.type == 'MESH':
                       child.data.materials.clear()
                       child.data.materials.append(mat)
+              return bsdf.inputs["Emission Strength"]
 
-          def build_environment():
-              # World 1 Floor (Left, X < 0): Warm Wood
-              bpy.ops.mesh.primitive_plane_add(size=14.0, location=(-7.08, 0.0, 0.0))
-              floor_w1 = bpy.context.active_object
-              floor_w1.name = "World1_WoodFloor"
-              floor_w1.data.materials.append(
-                  make_textured_floor_mat("World1_WoodMat", "assets/textures/wood", (0.28, 0.17, 0.09, 1.0), 1.0, 5.0)
-              )
+          def create_fallback_prop(name, color, metallic=0.2, roughness=0.35, size=0.4):
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=size)
+              obj = bpy.context.active_object
+              obj.name = name
+              bpy.ops.object.shade_smooth()
+              obj.data.materials.append(make_pbr_mat(f"{name}_Mat", color, metallic, roughness))
+              return obj
 
-              # World 2 Floor (Right, X > 0): Dark Reflective Marble
-              bpy.ops.mesh.primitive_plane_add(size=14.0, location=(7.08, 0.0, 0.0))
-              floor_w2 = bpy.context.active_object
-              floor_w2.name = "World2_MarbleFloor"
-              floor_w2.data.materials.append(
-                  make_textured_floor_mat("World2_MarbleMat", "assets/textures/marble", (0.04, 0.06, 0.09, 1.0), 0.55, 4.0)
-              )
+          def build_enclosed_dual_architecture():
+              wood_mat = make_textured_mat("W1_WoodFloor", "assets/textures/wood", (0.20, 0.12, 0.06, 1.0),
+                                           tint=(0.75, 0.62, 0.50), roughness_bias=0.05, uv_scale=0.55)
+              plaster_mat = make_textured_mat("W1_WarmWall", "assets/textures/plaster", (0.14, 0.10, 0.08, 1.0),
+                                              tint=(0.38, 0.30, 0.24), roughness_bias=0.35, uv_scale=0.4)
+              marble_mat = make_textured_mat("W2_ObsidianFloor", "assets/textures/marble", (0.02, 0.03, 0.05, 1.0),
+                                             tint=(0.18, 0.24, 0.32), roughness_bias=-0.22, uv_scale=0.45)
+              metal_mat = make_textured_mat("W2_CyberWall", "assets/textures/metal", (0.03, 0.04, 0.06, 1.0),
+                                            tint=(0.25, 0.30, 0.38), metallic=0.88, roughness_bias=-0.1, uv_scale=0.5)
+              arch_mat = make_pbr_mat("DividerArchMat", (0.04, 0.04, 0.05, 1.0), metallic=0.65, roughness=0.28)
+              amber_strip = make_pbr_mat("AmberNeonStrip", (1.0, 0.45, 0.08, 1.0),
+                                         emission_color=(1.0, 0.42, 0.08, 1.0), emission_strength=4.2)
+              cyan_strip = make_pbr_mat("CyanNeonStrip", (0.05, 0.80, 1.0, 1.0),
+                                        emission_color=(0.05, 0.80, 1.0, 1.0), emission_strength=4.5)
 
-              # Glowing Dimensional Rift Crack along X = 0
-              bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 0.005))
-              rift_floor = bpy.context.active_object
-              rift_floor.name = "Dimensional_Rift_Crack"
-              rift_floor.scale = (0.14, 14.0, 1.0)
-              rift_mat = make_pbr_material("RiftGlowMat", base_color=(0.3, 0.85, 1.0, 1.0),
-                                           emission_color=(0.35, 0.88, 1.0, 1.0), emission_strength=14.0)
-              rift_floor.data.materials.append(rift_mat)
+              # === FLOORS (Split at X = 0) ===
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-3.55, 0.0, -0.05))
+              f1 = bpy.context.active_object
+              f1.name = "W1_Floor"
+              f1.scale = (7.0, 11.0, 0.1)
+              f1.data.materials.append(wood_mat)
 
-              # Luminous Portal Energy Ring behind Ornate Mirror
-              bpy.ops.mesh.primitive_torus_add(major_segments=64, minor_segments=24,
-                                               major_radius=1.18, minor_radius=0.035,
-                                               location=(0.0, 0.15, 1.45),
-                                               rotation=(math.radians(90), 0.0, 0.0))
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(3.55, 0.0, -0.05))
+              f2 = bpy.context.active_object
+              f2.name = "W2_Floor"
+              f2.scale = (7.0, 11.0, 0.1)
+              f2.data.materials.append(marble_mat)
+
+              # Subtle Dual-Tone Energy Fissure along X = 0 (narrow & rich, NO blowout)
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-0.025, 0.0, 0.004))
+              r1 = bpy.context.active_object
+              r1.scale = (0.045, 11.0, 0.01)
+              r1.data.materials.append(amber_strip)
+
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.025, 0.0, 0.004))
+              r2 = bpy.context.active_object
+              r2.scale = (0.045, 11.0, 0.01)
+              r2.data.materials.append(cyan_strip)
+
+              # === ENCLOSED BACK, SIDE & CEILING WALLS (No studio HDRI bleed!) ===
+              # World 1 Back Wall, Left Wall, Ceiling
+              for name, loc, scl, mat in [
+                  ("W1_BackWall", (-3.5, 4.2, 2.3), (7.0, 0.25, 4.6), plaster_mat),
+                  ("W1_LeftWall", (-6.2, 0.0, 2.3), (0.25, 11.0, 4.6), plaster_mat),
+                  ("W1_Ceiling",  (-3.5, 0.0, 4.55), (7.0, 11.0, 0.2), plaster_mat),
+                  ("W2_BackWall", (3.5, 4.2, 2.3), (7.0, 0.25, 4.6), metal_mat),
+                  ("W2_RightWall",(6.2, 0.0, 2.3), (0.25, 11.0, 4.6), metal_mat),
+                  ("W2_Ceiling",  (3.5, 0.0, 4.55), (7.0, 11.0, 0.2), metal_mat),
+                  # Front enclosing wall behind camera for clean reflections
+                  ("Front_Backstop", (0.0, -5.8, 2.3), (13.0, 0.25, 4.6), arch_mat),
+              ]:
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+                  w = bpy.context.active_object
+                  w.name = name
+                  w.scale = scl
+                  w.data.materials.append(mat)
+
+              # === CENTRAL ARCHITECTURAL ARCHWAY / DIVIDER AT X = 0 ===
+              for name, loc, scl in [
+                  ("Divider_BackPillar",  (0.0, 2.8, 2.25), (0.28, 2.8, 4.5)),
+                  ("Divider_TopLintel",   (0.0, 0.2, 3.85), (0.28, 3.0, 1.3)),
+                  ("Divider_BaseTrim",    (0.0, 0.2, 0.08), (0.34, 2.4, 0.16)),
+              ]:
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+                  p = bpy.context.active_object
+                  p.name = name
+                  p.scale = scl
+                  p.data.materials.append(arch_mat)
+
+              # === WORLD 1 ARCHITECTURAL DETAILS (Wood Wainscoting & Warm Accent Trim) ===
+              for y_pos in (-2.2, 0.2, 2.6):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-6.05, y_pos, 2.25))
+                  col = bpy.context.active_object
+                  col.scale = (0.18, 0.22, 4.5)
+                  col.data.materials.append(wood_mat)
+
+              # === WORLD 2 CYBER-ASTRAL ARCHITECTURE (Monolithic Pillars + Neon Lines) ===
+              for idx, (px, py) in enumerate([(2.4, 3.2), (4.5, 2.4), (4.8, -0.5), (2.9, -2.5), (4.8, -3.2)]):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(px, py, 2.25))
+                  pil = bpy.context.active_object
+                  pil.name = f"W2_Pillar_{idx}"
+                  pil.scale = (0.42, 0.42, 4.5)
+                  pil.data.materials.append(metal_mat)
+
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(px - 0.22, py, 2.25))
+                  ns = bpy.context.active_object
+                  ns.scale = (0.03, 0.06, 4.2)
+                  ns.data.materials.append(cyan_strip)
+
+              # Subtle Floor Neon Grid Lines in World 2
+              for gx in (1.2, 2.4, 3.6, 4.8):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(gx, 0.0, 0.003))
+                  gl = bpy.context.active_object
+                  gl.scale = (0.015, 9.0, 0.006)
+                  gl.data.materials.append(cyan_strip)
+              for gy in (-2.4, -0.8, 0.8, 2.4):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(3.0, gy, 0.003))
+                  gl = bpy.context.active_object
+                  gl.scale = (5.6, 0.015, 0.006)
+                  gl.data.materials.append(cyan_strip)
+
+              # === PORTAL RING (Thin, Tasteful Dual-Color Halo - NO Solid White Disc!) ===
+              bpy.ops.mesh.primitive_torus_add(major_segments=72, minor_segments=20,
+                                               major_radius=1.12, minor_radius=0.018,
+                                               location=(0.0, 0.15, 1.55),
+                                               rotation=(0.0, math.radians(90), 0.0))
               portal_ring = bpy.context.active_object
-              portal_ring.name = "Portal_Energy_Ring"
-              ring_mat = make_pbr_material("PortalRingMat", base_color=(1.0, 0.65, 0.25, 1.0),
-                                           emission_color=(0.55, 0.90, 1.0, 1.0), emission_strength=18.0)
-              portal_ring.data.materials.append(ring_mat)
+              portal_ring.name = "Portal_Energy_Halo"
+              portal_ring.data.materials.append(cyan_strip)
 
-              # Translucent Energy Membrane inside Portal
-              bpy.ops.mesh.primitive_circle_add(vertices=64, radius=1.12, fill_type='NGON',
-                                                location=(0.0, 0.15, 1.45),
-                                                rotation=(math.radians(90), 0.0, 0.0))
-              portal_disc = bpy.context.active_object
-              portal_disc.name = "Portal_Membrane"
-              disc_mat = make_pbr_material("PortalDiscMat", base_color=(0.15, 0.65, 1.0, 1.0),
-                                           roughness=0.08, transmission=0.88, ior=1.22,
-                                           emission_color=(0.12, 0.55, 0.95, 1.0), emission_strength=2.2)
-              portal_disc.data.materials.append(disc_mat)
+              # Second counter-rotating amber halo ring
+              bpy.ops.mesh.primitive_torus_add(major_segments=72, minor_segments=16,
+                                               major_radius=1.18, minor_radius=0.012,
+                                               location=(-0.03, 0.15, 1.55),
+                                               rotation=(0.0, math.radians(90), 0.0))
+              portal_ring2 = bpy.context.active_object
+              portal_ring2.name = "Portal_Amber_Halo"
+              portal_ring2.data.materials.append(amber_strip)
 
-              # Two sleek pedestals (World 1 Warm Oak vs World 2 Brushed Titanium)
-              bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=0.45, depth=0.85, location=(-1.65, -0.35, 0.425))
-              ped1 = bpy.context.active_object
-              ped1.name = "Pedestal_World1"
-              ped1.data.materials.append(make_pbr_material("Ped1Mat", (0.22, 0.14, 0.09, 1.0), metallic=0.05, roughness=0.42))
+              # World 2 Cyber Pedestal for Sci-Fi Helmet
+              bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.42, depth=0.95, location=(2.15, -0.25, 0.475))
+              w2_ped = bpy.context.active_object
+              w2_ped.name = "W2_HexPedestal"
+              w2_ped.data.materials.append(metal_mat)
 
-              bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=0.45, depth=0.85, location=(1.65, -0.35, 0.425))
-              ped2 = bpy.context.active_object
-              ped2.name = "Pedestal_World2"
-              ped2.data.materials.append(make_pbr_material("Ped2Mat", (0.07, 0.09, 0.13, 1.0), metallic=0.85, roughness=0.22))
+              bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=12,
+                                               major_radius=0.44, minor_radius=0.012,
+                                               location=(2.15, -0.25, 0.95))
+              w2_ped_ring = bpy.context.active_object
+              w2_ped_ring.data.materials.append(cyan_strip)
 
-              # Floating Dual-World Shards (Gold on left, Cyan Crystal on right)
-              random.seed(42)
-              gold_m = make_pbr_material("ShardGold", (0.95, 0.68, 0.22, 1.0), metallic=0.95, roughness=0.18,
-                                         emission_color=(1.0, 0.55, 0.15, 1.0), emission_strength=0.6)
-              cyan_m = make_pbr_material("ShardCyan", (0.15, 0.85, 1.0, 1.0), metallic=0.2, roughness=0.1,
-                                         transmission=0.75, emission_color=(0.15, 0.85, 1.0, 1.0), emission_strength=1.5)
-              shards = []
-              for i in range(28):
-                  side = -1 if i % 2 == 0 else 1
-                  x = side * random.uniform(0.55, 2.8)
-                  y = random.uniform(-1.4, 1.4)
-                  z = random.uniform(0.4, 3.1)
-                  r = random.uniform(0.03, 0.085)
-                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=r, location=(x, y, z))
-                  sh = bpy.context.active_object
-                  sh.name = f"Shard_{i:02d}"
-                  sh.scale = (random.uniform(0.6, 1.4), random.uniform(0.6, 1.4), random.uniform(1.2, 2.2))
-                  sh.data.materials.append(gold_m if side < 0 else cyan_m)
-                  shards.append((sh, z, random.uniform(0.0, 6.28), side))
-              return portal_ring, shards
+              # Neural Synapse Orbiting Particles around the Brain (amber & cyan micro-sparks)
+              random.seed(77)
+              synapses = []
+              for i in range(36):
+                  angle = (i / 36.0) * 2.0 * math.pi
+                  rad = random.uniform(0.32, 0.62)
+                  z_off = random.uniform(-0.28, 0.28)
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=random.uniform(0.008, 0.018))
+                  sp = bpy.context.active_object
+                  sp.name = f"Synapse_{i:02d}"
+                  sp.data.materials.append(amber_strip if i % 2 == 0 else cyan_strip)
+                  synapses.append((sp, angle, rad, z_off, 1 if i % 2 == 0 else -1))
 
-          def setup_three_point_lighting():
-              # 1. KEY LIGHT (Warm Golden from World 1 upper-left)
-              key_data = bpy.data.lights.new("KeyLight_Warm", type='AREA')
-              key_data.energy = 380.0
-              key_data.color = (1.0, 0.80, 0.55)
-              key_data.size = 2.6
-              key_obj = bpy.data.objects.new("KeyLight_Warm", key_data)
-              bpy.context.collection.objects.link(key_obj)
-              key_obj.location = (-3.8, -3.2, 4.2)
-              key_obj.rotation_euler = (math.radians(52), 0.0, math.radians(-42))
+              return portal_ring, portal_ring2, synapses
 
-              # 2. FILL LIGHT (Cool Cyan from World 2 right)
-              fill_data = bpy.data.lights.new("FillLight_Cyan", type='AREA')
-              fill_data.energy = 320.0
-              fill_data.color = (0.35, 0.82, 1.0)
-              fill_data.size = 3.0
-              fill_obj = bpy.data.objects.new("FillLight_Cyan", fill_data)
-              bpy.context.collection.objects.link(fill_obj)
-              fill_obj.location = (4.0, -2.5, 3.0)
-              fill_obj.rotation_euler = (math.radians(62), 0.0, math.radians(54))
+          def setup_cinematic_lighting():
+              # 1. KEY LIGHT (World 1 Warm Tungsten Practical above Desk Lamp)
+              k_data = bpy.data.lights.new("Key_WarmRoom", type='SPOT')
+              k_data.energy = 260.0
+              k_data.color = (1.0, 0.72, 0.42)
+              k_data.spot_size = math.radians(68)
+              k_data.spot_blend = 0.65
+              k_data.shadow_soft_size = 0.25
+              k_obj = bpy.data.objects.new("Key_WarmRoom", k_data)
+              bpy.context.collection.objects.link(k_obj)
+              k_obj.location = (-2.3, -1.2, 3.1)
+              k_obj.rotation_euler = (math.radians(28), math.radians(-18), 0.0)
 
-              # 3. RIM LIGHT (Crisp Backlight behind Portal for AAA Silhouette Separation)
-              rim_data = bpy.data.lights.new("RimLight_Back", type='AREA')
-              rim_data.energy = 480.0
-              rim_data.color = (0.85, 0.92, 1.0)
-              rim_data.size = 2.2
-              rim_obj = bpy.data.objects.new("RimLight_Back", rim_data)
-              bpy.context.collection.objects.link(rim_obj)
-              rim_obj.location = (0.0, 3.6, 3.2)
-              rim_obj.rotation_euler = (math.radians(-125), 0.0, 0.0)
+              # 2. FILL LIGHT (World 2 Cool Cyber Overhead Area)
+              f_data = bpy.data.lights.new("Fill_CyberWorld", type='AREA')
+              f_data.energy = 220.0
+              f_data.color = (0.22, 0.78, 1.0)
+              f_data.size = 2.4
+              f_obj = bpy.data.objects.new("Fill_CyberWorld", f_data)
+              bpy.context.collection.objects.link(f_obj)
+              f_obj.location = (2.8, -1.0, 3.5)
+              f_obj.rotation_euler = (math.radians(22), math.radians(20), 0.0)
 
-              # Accent Point Light at Brain/Portal Core
-              core_data = bpy.data.lights.new("PortalCoreLight", type='POINT')
-              core_data.energy = 110.0
-              core_data.color = (0.55, 0.85, 1.0)
-              core_data.shadow_soft_size = 0.4
-              core_obj = bpy.data.objects.new("PortalCoreLight", core_data)
-              bpy.context.collection.objects.link(core_obj)
-              core_obj.location = (0.0, -0.2, 1.65)
-              return core_data
+              # 3. RIM LIGHT (Sharp Backlight Behind Brain & Portal for Zack D. Films Silhouette)
+              r_data = bpy.data.lights.new("Rim_Backlight", type='SPOT')
+              r_data.energy = 320.0
+              r_data.color = (0.82, 0.92, 1.0)
+              r_data.spot_size = math.radians(55)
+              r_data.spot_blend = 0.5
+              r_data.shadow_soft_size = 0.18
+              r_obj = bpy.data.objects.new("Rim_Backlight", r_data)
+              bpy.context.collection.objects.link(r_obj)
+              r_obj.location = (0.0, 2.3, 3.1)
+              r_obj.rotation_euler = (math.radians(-42), 0.0, 0.0)
+
+              # Practical Warm Desk Lamp Bulb Glow
+              l_data = bpy.data.lights.new("DeskLamp_Bulb", type='POINT')
+              l_data.energy = 45.0
+              l_data.color = (1.0, 0.65, 0.30)
+              l_data.shadow_soft_size = 0.08
+              l_obj = bpy.data.objects.new("DeskLamp_Bulb", l_data)
+              bpy.context.collection.objects.link(l_obj)
+              l_obj.location = (-2.45, -0.45, 1.48)
+
+              # Subtle Brain Key Accent (low energy so sulci never wash out!)
+              b_data = bpy.data.lights.new("Brain_MacroKey", type='AREA')
+              b_data.energy = 26.0
+              b_data.color = (0.95, 0.96, 1.0)
+              b_data.size = 0.6
+              b_obj = bpy.data.objects.new("Brain_MacroKey", b_data)
+              bpy.context.collection.objects.link(b_obj)
+              b_obj.location = (0.0, -1.35, 2.35)
+              b_obj.rotation_euler = (math.radians(52), 0.0, 0.0)
+
+              return k_data, f_data
 
           def build_scene():
               clear_scene()
               setup_render_settings()
-              setup_world_hdri("assets/hdri/neon_photostudio_2k.hdr")
-              portal_ring, shards = build_environment()
-              core_light = setup_three_point_lighting()
+              setup_world_hdri("assets/hdri/dikhololo_night_2k.hdr")
+              portal_ring, portal_ring2, synapses = build_enclosed_dual_architecture()
+              setup_cinematic_lighting()
 
-              # Import & Auto-Normalize Real 3D Assets (with procedural fallbacks)
-              mirror = import_blend_asset("assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend",
-                                          "Asset_OrnateMirror", target_size=2.35, align_bottom=True)
-              if mirror is None:
-                  mirror = create_fallback_prop("Asset_OrnateMirror", (0.85, 0.68, 0.32, 1.0), 0.9, 0.25)
-              mirror.location = (0.0, 0.22, 0.25)
+              # === WORLD 1 REAL ROOM PROPS (Left Side, X < 0) ===
+              table = import_blend("assets/models/WoodenTable_01/WoodenTable_01_1k.blend",
+                                   "W1_WoodenTable", target_size=1.85, align_bottom=True)
+              if table is None:
+                  table = create_fallback_prop("W1_WoodenTable", (0.25, 0.15, 0.08, 1.0), 0.0, 0.45, 0.6)
+              table.location = (-2.15, -0.30, 0.0)
 
-              bust = import_blend_asset("assets/models/marble_bust_01/marble_bust_01_1k.blend",
-                                        "Asset_MarbleBust", target_size=0.95, align_bottom=True)
+              bookshelf = import_blend("assets/models/wooden_bookshelf_worn/wooden_bookshelf_worn_1k.blend",
+                                       "W1_Bookshelf", target_size=2.25, align_bottom=True)
+              if bookshelf is not None:
+                  bookshelf.location = (-3.65, 3.35, 0.0)
+                  bookshelf.rotation_euler = (0.0, 0.0, math.radians(-8))
+
+              armchair = import_blend("assets/models/ArmChair_01/ArmChair_01_1k.blend",
+                                      "W1_ArmChair", target_size=1.18, align_bottom=True)
+              if armchair is not None:
+                  armchair.location = (-3.65, -0.85, 0.0)
+                  armchair.rotation_euler = (0.0, 0.0, math.radians(58))
+
+              tv = import_blend("assets/models/Television_01/Television_01_1k.blend",
+                                "W1_Television", target_size=0.82, align_bottom=True)
+              if tv is not None:
+                  tv.location = (-1.65, 2.85, 0.0)
+                  tv.rotation_euler = (0.0, 0.0, math.radians(-22))
+
+              # Props resting cleanly ON TOP of WoodenTable (table top height ~0.82m)
+              bust = import_blend("assets/models/marble_bust_01/marble_bust_01_1k.blend",
+                                  "W1_MarbleBust", target_size=0.68, align_bottom=True)
               if bust is None:
-                  bust = create_fallback_prop("Asset_MarbleBust", (0.9, 0.88, 0.85, 1.0), 0.0, 0.3)
-              bust.location = (-1.65, -0.35, 0.86)
-              bust.rotation_euler = (0.0, 0.0, math.radians(22))
+                  bust = create_fallback_prop("W1_MarbleBust", (0.85, 0.82, 0.78, 1.0), 0.0, 0.3, 0.35)
+              bust.location = (-1.95, -0.30, 0.83)
+              bust.rotation_euler = (0.0, 0.0, math.radians(32))
 
-              helmet = import_gltf_asset("assets/models/khronos/DamagedHelmet.glb",
-                                         "Asset_SciFiHelmet", target_size=0.78, align_bottom=False)
-              if helmet is None:
-                  helmet = create_fallback_prop("Asset_SciFiHelmet", (0.15, 0.65, 0.95, 1.0), 0.85, 0.2)
-              helmet.location = (1.65, -0.35, 1.32)
-              helmet.rotation_euler = (0.0, 0.0, math.radians(-24))
+              lamp = import_blend("assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend",
+                                  "W1_DeskLamp", target_size=0.72, align_bottom=True)
+              if lamp is not None:
+                  lamp.location = (-2.65, -0.45, 0.83)
+                  lamp.rotation_euler = (0.0, 0.0, math.radians(-25))
 
-              lamp = import_blend_asset("assets/models/desk_lamp_arm_01/desk_lamp_arm_01_1k.blend",
-                                        "Asset_DeskLamp", target_size=1.15, align_bottom=True)
-              if lamp is None:
-                  lamp = create_fallback_prop("Asset_DeskLamp", (0.2, 0.2, 0.22, 1.0), 0.7, 0.35)
-              lamp.location = (-2.35, 0.45, 0.0)
-              lamp.rotation_euler = (0.0, 0.0, math.radians(-35))
+              alarm = import_blend("assets/models/alarm_clock_01/alarm_clock_01_1k.blend",
+                                   "W1_AlarmClock", target_size=0.22, align_bottom=True)
+              if alarm is not None:
+                  alarm.location = (-1.52, -0.58, 0.83)
+                  alarm.rotation_euler = (0.0, 0.0, math.radians(18))
 
-              watch = import_blend_asset("assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend",
-                                         "Asset_PocketWatch", target_size=0.42, align_bottom=False)
+              books = import_blend("assets/models/book_encyclopedia_set_01/book_encyclopedia_set_01_1k.blend",
+                                   "W1_Books", target_size=0.45, align_bottom=True)
+              if books is not None:
+                  books.location = (-2.42, 0.05, 0.83)
+                  books.rotation_euler = (0.0, 0.0, math.radians(12))
+
+              # === CENTRAL PORTAL & HERO ASSETS (X = 0) ===
+              mirror = import_blend("assets/models/ornate_mirror_01/ornate_mirror_01_1k.blend",
+                                    "Portal_OrnateMirror", target_size=2.45, align_bottom=True)
+              if mirror is not None:
+                  mirror.location = (0.0, 0.15, 0.16)
+                  mirror.rotation_euler = (0.0, 0.0, math.radians(90))
+
+              brain = import_gltf("assets/models/sketchfab/human_brain.glb", "Hero_HumanBrain", 0.56, False)
+              if brain is None:
+                  brain = import_gltf("assets/models/sketchfab/human_brain", "Hero_HumanBrain", 0.56, False)
+              if brain is None:
+                  brain = create_fallback_prop("Hero_HumanBrain", (0.35, 0.16, 0.14, 1.0), 0.0, 0.25, 0.28)
+              brain_em_input = apply_zack_brain_shader(brain)
+              brain.location = (0.0, -0.35, 1.78)
+
+              watch = import_blend("assets/models/vintage_pocket_watch/vintage_pocket_watch_1k.blend",
+                                   "Hero_PocketWatch", target_size=0.34, align_bottom=False)
               if watch is None:
-                  watch = create_fallback_prop("Asset_PocketWatch", (0.92, 0.75, 0.30, 1.0), 0.95, 0.18)
-              watch.location = (-0.85, -0.65, 1.55)
+                  watch = create_fallback_prop("Hero_PocketWatch", (0.9, 0.7, 0.25, 1.0), 0.92, 0.2, 0.17)
+              watch.location = (-0.78, -0.72, 1.48)
 
-              brain = import_gltf_asset("assets/models/sketchfab/human_brain.glb",
-                                        "Asset_HumanBrain", target_size=0.72, align_bottom=False)
-              if brain is None:
-                  brain = import_gltf_asset("assets/models/sketchfab/human_brain",
-                                            "Asset_HumanBrain", target_size=0.72, align_bottom=False)
-              if brain is None:
-                  brain = create_fallback_brain("Asset_HumanBrain")
-              else:
-                  tint_brain_hemispheres(brain)
-              brain.location = (0.0, -0.25, 1.85)
-
-              hourglass = import_gltf_asset("assets/models/sketchfab/glass_hourglass.glb",
-                                            "Asset_Hourglass", target_size=0.58, align_bottom=False)
+              hourglass = import_gltf("assets/models/sketchfab/glass_hourglass.glb", "Hero_Hourglass", 0.46, False)
               if hourglass is None:
-                  hourglass = import_gltf_asset("assets/models/sketchfab/glass_hourglass",
-                                                "Asset_Hourglass", target_size=0.58, align_bottom=False)
+                  hourglass = import_gltf("assets/models/sketchfab/glass_hourglass", "Hero_Hourglass", 0.46, False)
               if hourglass is None:
-                  hourglass = create_fallback_hourglass("Asset_Hourglass")
-              hourglass.location = (0.88, -0.62, 1.55)
+                  hourglass = create_fallback_prop("Hero_Hourglass", (0.2, 0.8, 1.0, 1.0), 0.1, 0.1, 0.22)
+              hourglass.location = (0.78, -0.72, 1.48)
 
-              # Animate Hero Objects (Smooth Floating, Rotation & Rift Intensification)
-              for f in range(1, TOTAL_FRAMES + 1, 30):
+              # === WORLD 2 PARALLEL CYBER-ASTRAL PROPS (Right Side, X > 0) ===
+              helmet = import_gltf("assets/models/khronos/DamagedHelmet.glb", "W2_SciFiHelmet", 0.68, False)
+              if helmet is None:
+                  helmet = create_fallback_prop("W2_SciFiHelmet", (0.15, 0.65, 0.95, 1.0), 0.85, 0.2, 0.34)
+              helmet.location = (2.15, -0.25, 1.42)
+              helmet.rotation_euler = (0.0, 0.0, math.radians(-30))
+
+              cyborg = import_gltf("assets/models/khronos/BrainStem.glb", "W2_CyberHumanoid", 1.82, True)
+              if cyborg is not None:
+                  cyborg.location = (3.05, 1.85, 0.0)
+                  cyborg.rotation_euler = (0.0, 0.0, math.radians(-145))
+
+              # === KEYFRAME ANIMATIONS (1050 frames = 35s @ 30fps) ===
+              for f in range(1, TOTAL_FRAMES + 1, 25):
                   t = f / float(FPS)
-                  # Brain: hovers & slowly rotates above portal, pulsing during Shot 3 & 5-6
-                  brain.location.z = 1.85 + 0.09 * math.sin(t * 1.6)
-                  brain.rotation_euler.z = math.radians(t * 18.0)
+
+                  # Brain levitation & neural pulse surge during Shot 5 (frames 526..665) & Shot 7
+                  brain.location.z = 1.78 + 0.06 * math.sin(t * 1.4)
+                  brain.rotation_euler.z = math.radians(t * 22.0)
                   brain.keyframe_insert("location", frame=f)
                   brain.keyframe_insert("rotation_euler", frame=f)
 
-                  # Pocket Watch (World 1) & Hourglass (World 2): contrasting time speeds
-                  watch.location.z = 1.55 + 0.11 * math.sin(t * 1.1)
-                  watch.rotation_euler = (math.radians(15 * math.sin(t)), math.radians(t * 25.0), math.radians(t * 15.0))
+                  pulse = 3.8 + 1.4 * math.sin(t * 6.0) if (520 <= f <= 670 or 795 <= f <= 930) else 2.2 + 0.5 * math.sin(t * 2.5)
+                  brain_em_input.default_value = pulse
+                  brain_em_input.keyframe_insert("default_value", frame=f)
+
+                  # Watch (slow time) vs Hourglass (rapid desync rotation)
+                  watch.location.z = 1.48 + 0.09 * math.sin(t * 0.9)
+                  watch.rotation_euler = (math.radians(12 * math.sin(t)), math.radians(t * 18.0), math.radians(t * 12.0))
                   watch.keyframe_insert("location", frame=f)
                   watch.keyframe_insert("rotation_euler", frame=f)
 
-                  hourglass.location.z = 1.55 + 0.11 * math.cos(t * 2.1)
-                  hourglass.rotation_euler = (math.radians(20 * math.sin(t * 0.8)), math.radians(t * 55.0), math.radians(-t * 22.0))
+                  hourglass.location.z = 1.48 + 0.11 * math.cos(t * 2.2)
+                  hourglass.rotation_euler = (math.radians(24 * math.sin(t * 1.1)), math.radians(t * 65.0), math.radians(-t * 28.0))
                   hourglass.keyframe_insert("location", frame=f)
                   hourglass.keyframe_insert("rotation_euler", frame=f)
 
-                  # Sci-Fi Helmet gentle levitation in World 2
-                  helmet.location.z = 1.32 + 0.07 * math.sin(t * 1.4 + 1.0)
-                  helmet.rotation_euler.z = math.radians(-24 + 12 * math.sin(t * 0.7))
+                  # Helmet floating smoothly over hex pedestal
+                  helmet.location.z = 1.42 + 0.06 * math.sin(t * 1.6 + 0.8)
+                  helmet.rotation_euler.z = math.radians(-30 + 18 * math.sin(t * 0.6))
                   helmet.keyframe_insert("location", frame=f)
                   helmet.keyframe_insert("rotation_euler", frame=f)
 
-                  # Portal ring pulse & energy surge in Shot 5-6 (frames 611-930)
-                  surge = 1.0 + (0.08 * math.sin(t * 5.0) if 600 <= f <= 940 else 0.02 * math.sin(t * 2.0))
-                  portal_ring.scale = (surge, surge, surge)
-                  portal_ring.keyframe_insert("scale", frame=f)
+                  # Counter-rotating portal halos
+                  portal_ring.rotation_euler.x = math.radians(t * 35.0)
+                  portal_ring.keyframe_insert("rotation_euler", frame=f)
+                  portal_ring2.rotation_euler.x = math.radians(-t * 48.0)
+                  portal_ring2.keyframe_insert("rotation_euler", frame=f)
 
-                  core_light.energy = 240.0 if 611 <= f <= 930 else 110.0 + 35.0 * math.sin(t * 2.5)
-                  core_light.keyframe_insert("energy", frame=f)
+              for o in (brain, watch, hourglass, helmet, portal_ring, portal_ring2):
+                  set_bezier_smooth(o)
 
-              for obj in (brain, watch, hourglass, helmet, portal_ring):
-                  set_bezier_smooth(obj)
-
-              # Animate Floating Shards
-              for sh, base_z, phase, side in shards:
-                  for f in (1, 360, 720, TOTAL_FRAMES):
+              # Orbiting neural synapse sparks around the brain
+              for sp, ang0, rad, z_off, direc in synapses:
+                  for f in range(1, TOTAL_FRAMES + 1, 70):
                       t = f / float(FPS)
-                      sh.location.z = base_z + 0.25 * math.sin(t * 0.9 + phase)
-                      sh.rotation_euler = (t * 0.4 * side, t * 0.6, phase + t * 0.5)
-                      sh.keyframe_insert("location", frame=f)
-                      sh.keyframe_insert("rotation_euler", frame=f)
-                  set_bezier_smooth(sh)
+                      ang = ang0 + direc * t * 1.35
+                      sp.location = (
+                          rad * math.cos(ang),
+                          -0.35 + rad * math.sin(ang),
+                          1.78 + z_off + 0.07 * math.sin(t * 2.4 + ang0),
+                      )
+                      sp.keyframe_insert("location", frame=f)
+                  set_bezier_smooth(sp)
 
-              # Camera + Focus Target Empty with Track-To & DOF
+              # === CAMERA WITH DEPTH OF FIELD & 8 DYNAMIC ZACK D. FILMS SHOTS ===
               cam_data = bpy.data.cameras.new("MainCamera")
-              cam_data.lens = 42.0
+              cam_data.lens = 38.0
               cam_data.dof.use_dof = True
-              cam_data.dof.aperture_fstop = 2.4
+              cam_data.dof.aperture_fstop = 2.2
               cam_obj = bpy.data.objects.new("MainCamera", cam_data)
               bpy.context.collection.objects.link(cam_obj)
               bpy.context.scene.camera = cam_obj
@@ -745,27 +887,28 @@ jobs:
               track.track_axis = 'TRACK_NEGATIVE_Z'
               track.up_axis = 'UP_Y'
 
-              # 7 Dynamic Zack D. Films-Style Shots (Frames 1..1080 = 36s @ 30fps)
-              # Format: (start_f, end_f, cam_start, cam_end, tgt_start, tgt_end, lens)
+              # 8 Dynamic Shots spanning Frames 1..1050 (35.0s @ 30fps)
               shots = [
-                  # Shot 1 (0-5s): Push-in toward the Dimensional Mirror & Split Floor
-                  (1,   150, (0.0, -5.6, 1.65),  (0.0, -3.5, 1.55),   (0.0, 0.1, 1.45),   (0.0, 0.1, 1.55),  38.0),
-                  # Shot 2 (5-10s): Sweep from Marble Bust (World 1) to Sci-Fi Helmet (World 2)
-                  (151, 300, (-2.6, -2.1, 1.45), (2.5, -2.0, 1.45),   (-1.6, -0.3, 1.30), (1.6, -0.3, 1.32), 48.0),
-                  # Shot 3 (10-15.3s): Dramatic Macro Orbit on Split Human Brain
-                  (301, 460, (-1.15, -1.55, 2.05),(1.15, -1.45, 1.85),(0.0, -0.25, 1.85), (0.0, -0.25, 1.85), 62.0),
-                  # Shot 4 (15.3-20.3s): Time Desync - Pocket Watch to Glass Hourglass
-                  (461, 610, (-1.75, -1.75, 1.42),(1.75, -1.70, 1.68),(-0.85, -0.65, 1.55),(0.88, -0.62, 1.55), 55.0),
-                  # Shot 5 (20.3-25.7s): Rift Intensifies - Low Heroic Push-Up
-                  (611, 770, (-0.55, -4.1, 0.65), (0.45, -2.4, 2.25), (0.0, 0.0, 1.50),   (0.0, -0.1, 1.75), 35.0),
-                  # Shot 6 (25.7-31s): High Crane Arc Aligning Brain, Bust & Helmet
-                  (771, 930, (2.8, -3.1, 2.75),   (-2.7, -3.0, 1.85), (0.0, -0.2, 1.55),  (0.0, -0.2, 1.55), 45.0),
-                  # Shot 7 (31-36s): Symmetrical Pull-Back Outro of Both Worlds
-                  (931, 1080,(0.0, -3.2, 1.65),   (0.0, -6.2, 2.05),  (0.0, 0.0, 1.50),   (0.0, 0.0, 1.45),  36.0),
+                  # Shot 1 (0.0-4.5s): Low wide tracking along the glowing floor fissure splitting both rooms
+                  (1,   135, (0.0, -4.6, 0.85),   (0.0, -3.1, 1.45),   (0.0, 0.4, 1.35),    (0.0, 0.1, 1.55),  32.0, 2.8),
+                  # Shot 2 (4.5-8.8s): World 1 Moody Study - glide across table, lamp, alarm clock & bust
+                  (136, 265, (-3.1, -2.5, 1.55),  (-1.1, -1.65, 1.32), (-2.1, -0.3, 1.05),  (-1.95, -0.3, 1.18), 46.0, 2.0),
+                  # Shot 3 (8.8-13.2s): Crossing the Mirror Threshold from Warm Room into Cyber World
+                  (266, 395, (-1.8, -1.4, 1.60),  (1.85, -1.45, 1.55), (0.0, 0.15, 1.55),   (1.5, -0.2, 1.45), 38.0, 2.4),
+                  # Shot 4 (13.2-17.5s): World 2 Parallel Identity - heroic low orbit around Sci-Fi Helmet & Cyborg
+                  (396, 525, (1.15, -2.15, 1.15), (3.45, -1.55, 1.65), (2.15, -0.25, 1.42), (2.5, 0.6, 1.35),  45.0, 2.0),
+                  # Shot 5 (17.5-22.2s): Zack D. Films Macro - dramatic close-up orbit of Realistic Split Brain
+                  (526, 665, (-0.82, -1.32, 1.92),(0.82, -1.28, 1.72), (0.0, -0.35, 1.78),  (0.0, -0.35, 1.78), 68.0, 1.8),
+                  # Shot 6 (22.2-26.5s): Time Desync - macro sweep from Pocket Watch to Glass Hourglass
+                  (666, 795, (-1.45, -1.68, 1.45),(1.45, -1.68, 1.58), (-0.78, -0.72, 1.48),(0.78, -0.72, 1.48), 58.0, 1.8),
+                  # Shot 7 (26.5-30.8s): Dimensional Surge - dynamic high crane sweeping across both worlds
+                  (796, 925, (2.6, -3.2, 2.85),   (-2.5, -2.9, 2.15),  (0.0, -0.1, 1.55),   (0.0, -0.1, 1.65), 36.0, 2.4),
+                  # Shot 8 (30.8-35.0s): Symmetrical Outro Pull-Back revealing both complete enclosed worlds
+                  (926, 1050,(0.0, -2.8, 1.55),   (0.0, -5.1, 1.85),   (0.0, 0.2, 1.50),    (0.0, 0.2, 1.48),  30.0, 3.2),
               ]
 
               cut_frames = []
-              for idx, (sf, ef, c0, c1, t0, t1, lens) in enumerate(shots):
+              for idx, (sf, ef, c0, c1, t0, t1, lens, fstop) in enumerate(shots):
                   cam_obj.location = c0
                   cam_obj.keyframe_insert("location", frame=sf)
                   cam_obj.location = c1
@@ -780,20 +923,23 @@ jobs:
                   cam_data.keyframe_insert("lens", frame=sf)
                   cam_data.keyframe_insert("lens", frame=ef)
 
+                  cam_data.dof.aperture_fstop = fstop
+                  cam_data.dof.keyframe_insert("aperture_fstop", frame=sf)
+                  cam_data.dof.keyframe_insert("aperture_fstop", frame=ef)
+
                   if idx < len(shots) - 1:
                       cut_frames.append(ef)
 
               set_bezier_smooth(cam_obj, cut_frames=cut_frames)
               set_bezier_smooth(target, cut_frames=cut_frames)
 
-              # Pack all external HDRI & PBR textures inside project.blend
               try:
                   bpy.ops.file.pack_all()
               except Exception as e:
-                  print(f"WARN: pack_all partial warning: {e}")
+                  print(f"WARN: pack_all notice: {e}")
 
               bpy.ops.wm.save_as_mainfile(filepath="project.blend")
-              print("SUCCESS: Saved self-contained project.blend")
+              print("SUCCESS: Built complex dual-world project.blend (1050 frames)")
 
           if __name__ == "__main__":
               build_scene()
@@ -804,7 +950,7 @@ jobs:
           RENDER_SAMPLES: ${{ github.event.inputs.samples || '28' }}
         run: /tmp/blender/blender -b --python scene.py
 
-      - name: Generate Synchronized Procedural SFX (sfx_track.wav)
+      - name: Generate 35s Multi-Layer Procedural SFX (sfx_track.wav)
         run: |
           cat << 'EOF' > generate_sfx.py
           import math
@@ -813,93 +959,93 @@ jobs:
           import random
 
           SR = 48000
-          DURATION = 36.0
+          DURATION = 35.0
           N = int(SR * DURATION)
-
           buf_l = [0.0] * N
           buf_r = [0.0] * N
-          random.seed(1337)
+          random.seed(2026)
 
-          # 1. Cinematic Dual-World Ambient Drone (Warm 55Hz left, Ethereal 82.4Hz right)
+          # 1. Deep Dual-World Cinematic Sub Drone & Atmospheric Tension Pad
           for i in range(N):
               t = i / SR
-              env = min(1.0, t / 1.5) * min(1.0, (DURATION - t) / 2.0)
-              lfo = 0.65 + 0.35 * math.sin(2.0 * math.pi * 0.14 * t)
-              sub = 0.16 * math.sin(2.0 * math.pi * 55.0 * t)
-              harm_l = 0.06 * math.sin(2.0 * math.pi * 110.0 * t + 0.4 * math.sin(t))
-              harm_r = 0.06 * math.sin(2.0 * math.pi * 164.81 * t + 0.4 * math.cos(t * 1.2))
-              buf_l[i] += env * lfo * (sub + harm_l)
-              buf_r[i] += env * lfo * (sub + harm_r)
+              env = min(1.0, t / 1.2) * min(1.0, (DURATION - t) / 1.8)
+              swell = 0.65 + 0.35 * math.sin(2.0 * math.pi * 0.11 * t)
+              sub = 0.18 * math.sin(2.0 * math.pi * 49.0 * t)
+              warm_l = 0.07 * math.sin(2.0 * math.pi * 98.0 * t + 0.3 * math.sin(t * 0.8))
+              cold_r = 0.07 * math.sin(2.0 * math.pi * 146.83 * t + 0.4 * math.cos(t * 1.3))
+              shimmer = 0.025 * math.sin(2.0 * math.pi * 293.66 * t) * (0.5 + 0.5 * math.sin(t * 2.1))
+              buf_l[i] += env * swell * (sub + warm_l + shimmer)
+              buf_r[i] += env * swell * (sub + cold_r + shimmer)
 
-          def add_whoosh(t_center, dur=0.75, amp=0.38, pan=0.0):
-              start = max(0, int((t_center - dur * 0.5) * SR))
-              end = min(N, int((t_center + dur * 0.5) * SR))
+          def add_whoosh(t_center, dur=0.68, amp=0.40, pan=0.0):
+              s = max(0, int((t_center - dur * 0.5) * SR))
+              e = min(N, int((t_center + dur * 0.5) * SR))
               lp = 0.0
-              for i in range(start, end):
-                  u = (i - start) / max(1, (end - start))
+              for i in range(s, e):
+                  u = (i - s) / max(1, (e - s))
                   env = math.sin(math.pi * u) ** 2
-                  cutoff = 0.03 + 0.25 * env
-                  noise = random.uniform(-1.0, 1.0)
-                  lp = lp + cutoff * (noise - lp)
-                  tone = 0.25 * math.sin(2.0 * math.pi * (120.0 + 380.0 * u) * (i / SR))
-                  sig = amp * env * (lp * 1.6 + tone)
+                  lp += (0.025 + 0.28 * env) * (random.uniform(-1.0, 1.0) - lp)
+                  sweep = 0.22 * math.sin(2.0 * math.pi * (110.0 + 420.0 * u) * (i / SR))
+                  sig = amp * env * (lp * 1.7 + sweep)
                   buf_l[i] += sig * (1.0 - max(0.0, pan))
                   buf_r[i] += sig * (1.0 + min(0.0, pan))
 
-          def add_impact(t_start, dur=1.4, amp=0.58):
-              start = max(0, int(t_start * SR))
-              end = min(N, int((t_start + dur) * SR))
-              for i in range(start, end):
-                  dt = (i - start) / SR
-                  env = math.exp(-dt * 3.2)
-                  freq = 36.0 + 95.0 * math.exp(-dt * 12.0)
+          def add_impact(t_start, dur=1.5, amp=0.62):
+              s = max(0, int(t_start * SR))
+              e = min(N, int((t_start + dur) * SR))
+              for i in range(s, e):
+                  dt = (i - s) / SR
+                  env = math.exp(-dt * 3.0)
+                  freq = 34.0 + 105.0 * math.exp(-dt * 14.0)
                   sig = amp * env * math.sin(2.0 * math.pi * freq * dt)
-                  if dt < 0.06:
-                      sig += amp * 0.4 * (1.0 - dt / 0.06) * random.uniform(-1.0, 1.0)
+                  if dt < 0.05:
+                      sig += amp * 0.45 * (1.0 - dt / 0.05) * random.uniform(-1.0, 1.0)
                   buf_l[i] += sig
                   buf_r[i] += sig
 
-          def add_pop(t_start, pitch=680.0, amp=0.22, pan=0.0):
-              start = max(0, int(t_start * SR))
-              end = min(N, int((t_start + 0.14) * SR))
-              for i in range(start, end):
-                  dt = (i - start) / SR
-                  env = math.exp(-dt * 28.0)
-                  freq = pitch * (1.0 + 0.6 * math.exp(-dt * 45.0))
-                  sig = amp * env * math.sin(2.0 * math.pi * freq * dt)
+          def add_tick_or_synapse(t_start, pitch=900.0, decay=38.0, amp=0.22, pan=0.0):
+              s = max(0, int(t_start * SR))
+              e = min(N, int((t_start + 0.16) * SR))
+              for i in range(s, e):
+                  dt = (i - s) / SR
+                  env = math.exp(-dt * decay)
+                  sig = amp * env * math.sin(2.0 * math.pi * pitch * dt)
                   buf_l[i] += sig * (0.7 - 0.3 * pan)
                   buf_r[i] += sig * (0.7 + 0.3 * pan)
 
-          # Sync SFX to Exact Shot Transitions (Frames 150, 300, 460, 610, 770, 930 @ 30fps)
-          add_impact(0.15, dur=1.6, amp=0.52)
-          for idx, t_cut in enumerate([5.0, 10.0, 15.33, 20.33, 25.67, 31.0]):
-              add_whoosh(t_cut, dur=0.72, amp=0.38, pan=(-0.4 if idx % 2 == 0 else 0.4))
+          # Sync to 8 Shot Cuts: 4.5s, 8.83s, 13.17s, 17.5s, 22.17s, 26.5s, 30.83s
+          add_impact(0.12, dur=1.6, amp=0.55)
+          for idx, tc in enumerate([4.5, 8.83, 13.17, 17.5, 22.17, 26.5, 30.83]):
+              add_whoosh(tc, dur=0.65, amp=0.40, pan=(-0.45 if idx % 2 == 0 else 0.45))
 
-          # Dramatic Impacts on Key Story Beats (Brain Reveal, Rift Surge, Collision)
-          add_impact(10.05, dur=1.5, amp=0.55)
-          add_impact(20.35, dur=1.8, amp=0.62)
-          add_impact(25.70, dur=1.6, amp=0.58)
+          # Heavy Cinematic Impacts on Key Reveals (Portal Crossing, Brain Macro, Surge, Outro)
+          for ti in [8.85, 17.55, 26.55, 30.85]:
+              add_impact(ti, dur=1.6, amp=0.60)
 
-          # Neural / Time-Desync Pops during Shots 3 & 4 (11s..19.5s)
-          for idx, t_pop in enumerate([11.2, 12.1, 13.4, 14.3, 16.0, 16.9, 17.8, 18.7, 19.4]):
-              add_pop(t_pop, pitch=520.0 + (idx % 3) * 180.0, amp=0.20, pan=(-0.5 if idx % 2 == 0 else 0.5))
+          # Neural Synapse Pulses during Shot 5 (Brain Macro: 17.8s..21.8s)
+          for k in range(10):
+              add_tick_or_synapse(17.9 + k * 0.38, pitch=640.0 + (k % 4) * 190.0, decay=26.0, amp=0.20, pan=(-0.6 if k % 2 == 0 else 0.6))
+
+          # Desync Clock Ticks during Shot 6 (Time Desync: 22.4s..26.2s)
+          for k in range(9):
+              add_tick_or_synapse(22.4 + k * 0.42, pitch=1450.0 if k % 2 == 0 else 1120.0, decay=55.0, amp=0.24, pan=(-0.5 if k % 2 == 0 else 0.5))
 
           with wave.open("sfx_track.wav", "w") as wf:
               wf.setnchannels(2)
               wf.setsampwidth(2)
               wf.setframerate(SR)
-              frames = bytearray()
+              out = bytearray()
               for i in range(N):
                   l = int(max(-0.98, min(0.98, math.tanh(buf_l[i]))) * 32767)
                   r = int(max(-0.98, min(0.98, math.tanh(buf_r[i]))) * 32767)
-                  frames.extend(struct.pack("<hh", l, r))
-              wf.writeframes(frames)
+                  out.extend(struct.pack("<hh", l, r))
+              wf.writeframes(out)
 
-          print("SUCCESS: Generated sfx_track.wav (36.0s, 48kHz stereo)")
+          print("SUCCESS: Generated sfx_track.wav (35.0s, 48kHz stereo)")
           EOF
           python3 generate_sfx.py
 
-      - name: Upload Prepared Project & SFX Artifacts
+      - name: Upload Prepared Project & SFX
         uses: actions/upload-artifact@v4
         with:
           name: prepared-project
@@ -909,13 +1055,13 @@ jobs:
           retention-days: 1
 
   render:
-    name: "2. Render Chunk ${{ matrix.chunk }}/9"
+    name: "2. Render Batch ${{ matrix.batch }}/24"
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     steps:
       - name: Restore Blender 5.2.3 Cache
         uses: actions/cache@v4
@@ -934,22 +1080,22 @@ jobs:
             rm -f /tmp/blender.tar.xz
           fi
 
-      - name: Download Prepared project.blend
+      - name: Download project.blend
         uses: actions/download-artifact@v4
         with:
           name: prepared-project
 
-      - name: Render Assigned Frame Chunk (Cycles CPU + OIDN)
+      - name: Render Assigned 42 Frames (Cycles CPU + OIDN)
         run: |
-          CHUNK=${{ matrix.chunk }}
-          PER_CHUNK=$(( TOTAL_FRAMES / CHUNKS ))
-          START=$(( CHUNK * PER_CHUNK + 1 ))
-          if [ "$CHUNK" -eq $(( CHUNKS - 1 )) ]; then
+          BATCH=${{ matrix.batch }}
+          PER_BATCH=$(( TOTAL_FRAMES / BATCHES ))
+          START=$(( BATCH * PER_BATCH + 1 ))
+          if [ "$BATCH" -eq $(( BATCHES - 1 )) ]; then
             END=$TOTAL_FRAMES
           else
-            END=$(( (CHUNK + 1) * PER_CHUNK ))
+            END=$(( (BATCH + 1) * PER_BATCH ))
           fi
-          echo "Rendering Chunk $CHUNK: Frames $START to $END"
+          echo "Rendering Batch $BATCH: Frames $START..$END"
           mkdir -p frames
           /tmp/blender/blender -b project.blend \
             -o //frames/frame_#### \
@@ -957,15 +1103,15 @@ jobs:
             -s "$START" -e "$END" \
             -a
 
-      - name: Upload Rendered PNG Chunk
+      - name: Upload Rendered PNG Batch
         uses: actions/upload-artifact@v4
         with:
-          name: frames-chunk-${{ matrix.chunk }}
+          name: frames-batch-${{ matrix.batch }}
           path: frames/*.png
           retention-days: 1
 
   merge:
-    name: "3. Merge Frames & Audio into Final MP4"
+    name: "3. Merge All 25 Batches & Audio into 35s MP4"
     needs: [prepare, render]
     runs-on: ubuntu-latest
     steps:
@@ -975,22 +1121,24 @@ jobs:
           name: prepared-project
           path: audio
 
-      - name: Download All 10 Frame Chunks
+      - name: Download All 25 Frame Batches
         uses: actions/download-artifact@v4
         with:
-          pattern: frames-chunk-*
+          pattern: frames-batch-*
           path: all_frames
           merge-multiple: true
 
-      - name: Encode final_video.mp4 (H.264, yuv420p) with FFmpeg
+      - name: Verify Frame Count & Encode final_video.mp4 (H.264, yuv420p)
         run: |
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-          ls -1 all_frames/frame_*.png | wc -l
+          COUNT=$(ls -1 all_frames/frame_*.png | wc -l)
+          echo "Total rendered frames collected: $COUNT / ${TOTAL_FRAMES}"
           ffmpeg -y \
             -framerate "${FPS}" \
             -start_number 1 \
             -i all_frames/frame_%04d.png \
             -i audio/sfx_track.wav \
+            -vf "fade=t=in:st=0:d=0.4,fade=t=out:st=34.2:d=0.8" \
             -c:v libx264 \
             -profile:v high \
             -pix_fmt yuv420p \
@@ -1002,9 +1150,9 @@ jobs:
             -shortest \
             final_video.mp4
 
-      - name: Upload Final Video Artifact
+      - name: Upload Final 35s Video Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: final-video-dua-dunia
+          name: final-video-dua-dunia-35s
           path: final_video.mp4
           retention-days: 7
