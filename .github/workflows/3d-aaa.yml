@@ -23,7 +23,7 @@ jobs:
   # ============================================================================
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 350
     steps:
       - name: Install System Dependencies & FFmpeg
         run: |
@@ -1789,7 +1789,7 @@ jobs:
   render:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -1865,7 +1865,7 @@ jobs:
   merge:
     needs: render
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - name: Install FFmpeg
         run: |
