@@ -1,4 +1,4 @@
-name: Render AAA 3D Medical Animation (Zack D. Films Style)
+name: Render AAA 3D Engineering Animation (0-100% Build & Seismic TMD)
 
 on:
   workflow_dispatch:
@@ -20,15 +20,35 @@ env:
 
 jobs:
   # ============================================================================
-  # JOB 1: PREPARE (Download Verified Assets, Build AAA Scene & Mastered Audio)
+  # JOB 1: PREPARE (Download External Assets, 0-100% Build Scene & Master Audio)
   # ============================================================================
   prepare:
     runs-on: ubuntu-latest
     steps:
-      - name: Install System Dependencies
+      - name: Install System Dependencies (Ubuntu 24.04 / 26.04 Resolute Compatible)
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl jq unzip xz-utils ffmpeg python3-numpy libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1-mesa-glx libkbcommon0 libsm6
+          sudo apt-get install -y \
+            curl \
+            jq \
+            unzip \
+            xz-utils \
+            ffmpeg \
+            python3-numpy \
+            libxi6 \
+            libxxf86vm1 \
+            libxfixes3 \
+            libxrender1 \
+            libgl1 \
+            libglx-mesa0 \
+            libegl1 \
+            libglu1-mesa \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libsm6 \
+            libice6 \
+            libxext6 \
+            libx11-6
 
       - name: Download & Extract Headless Blender (v5.2.3 with Official Binary Verification)
         run: |
@@ -36,7 +56,7 @@ jobs:
           PRIMARY_URL="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
           FALLBACK_URL="https://download.blender.org/release/Blender4.3/blender-4.3.2-linux-x64.tar.xz"
           
-          echo "Checking official Blender binary endpoint: $PRIMARY_URL"
+          echo "Checking official Blender Linux binary endpoint: $PRIMARY_URL"
           if curl --output /dev/null --silent --head --fail "$PRIMARY_URL"; then
             curl -L --retry 5 -o blender.tar.xz "$PRIMARY_URL"
           else
@@ -48,23 +68,26 @@ jobs:
           rm blender.tar.xz
           $HOME/blender/blender --version
 
-      - name: Fetch & Validate Hardcoded 3D Assets (Poly Haven, GitHub, Sketchfab API)
+      - name: Fetch & Validate External 3D Assets (Poly Haven, GitHub Direct, Sketchfab API)
         env:
           SKETCHFAB_API_TOKEN: ${{ secrets.SKETCHFAB_API_TOKEN }}
         run: |
           mkdir -p assets
           
-          echo "1. Downloading Verified Poly Haven Studio HDRI..."
-          curl -L --retry 5 -o assets/studio.hdr "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/blue_photo_studio_1k.hdr"
+          echo "1. Downloading Verified Poly Haven Clear Sky Architectural HDRI..."
+          curl -L --retry 5 -o assets/sky_studio.hdr "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/syferfontein_18d_clear_puresky_1k.hdr"
           
-          echo "2. Downloading Verified GitHub Heart OBJ (Microsoft RenderFormer)..."
-          curl -L --retry 5 -o assets/heart_core.obj "https://raw.githubusercontent.com/microsoft/renderformer/c51f87083d0eebb806803fe32a357b8d9aefb085/examples/objects/horse-and-heart/heart-gray.obj"
+          echo "2. Downloading Verified Khronos Metallic-Roughness Spheres GLB (GitHub Direct)..."
+          curl -L --retry 5 -o assets/metal_spheres.glb "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/MetalRoughSpheres/glTF-Binary/MetalRoughSpheres.glb"
+          
+          echo "3. Downloading Verified Khronos Structural Box Module GLB (GitHub Direct)..."
+          curl -L --retry 5 -o assets/structural_box.glb "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/BoxInterleaved/glTF-Binary/BoxInterleaved.glb"
           
           fetch_sketchfab() {
             local UID=$1
             local OUT_NAME=$2
             if [ -n "$SKETCHFAB_API_TOKEN" ]; then
-              echo "Fetching Sketchfab UID: $UID..."
+              echo "Fetching Sketchfab UID: $UID ($OUT_NAME)..."
               API_RES=$(curl -s -H "Authorization: Token $SKETCHFAB_API_TOKEN" "https://api.sketchfab.com/v3/models/${UID}/download")
               GLB_URL=$(echo "$API_RES" | jq -r '.glb.url // empty')
               GLTF_URL=$(echo "$API_RES" | jq -r '.gltf.url // empty')
@@ -76,13 +99,13 @@ jobs:
                 unzip -q -o "assets/${OUT_NAME}.zip" -d "assets/${OUT_NAME}_dir"
               fi
             else
-              echo "SKETCHFAB_API_TOKEN not set; scene.py will invoke AAA Procedural Modeling + verified GitHub mesh."
+              echo "SKETCHFAB_API_TOKEN not provided; using verified GitHub GLB assets + AAA procedural hybrid engineering models."
             fi
           }
           
-          # Verified Sketchfab UIDs
-          fetch_sketchfab "b7e340e9bea64803b1ca1b3752b12197" "sketchfab_heart"
-          fetch_sketchfab "1a9db900738d44298b0bc59f68123393" "sketchfab_skull"
+          fetch_sketchfab "62c9129f69724e33b419ab56445f6f3b" "sketchfab_skyscraper"
+          fetch_sketchfab "37f9100a14394238a91a4674a66a90e2" "sketchfab_crane"
+          fetch_sketchfab "c82a10a5e9d944a79f401a6668018751" "sketchfab_hydraulic"
           
           echo "Validating downloaded assets (> 10KB threshold)..."
           for f in assets/*; do
@@ -90,18 +113,17 @@ jobs:
               SIZE=$(stat -c%s "$f")
               echo "Asset $f -> ${SIZE} bytes"
               if [ "$SIZE" -lt 10240 ]; then
-                echo "Warning: $f is under 10KB ($SIZE bytes). Removing so AAA procedural fallback takes over cleanly."
+                echo "Notice: $f is under 10KB ($SIZE bytes). Removing so AAA fallback takes over cleanly."
                 rm -f "$f"
               fi
             fi
           done
 
-      - name: Generate Procedural Broadcast SFX Audio (J-Cut/L-Cut Synced + EBU R128 Mastered)
+      - name: Generate Procedural Broadcast SFX Audio (Synced to 0-100% Stop-Motion Build + J-Cuts)
         run: |
           cat << 'EOF' > generate_sfx.py
           import numpy as np
           import wave
-          import struct
 
           SR = 44100
           DURATION = 36.0
@@ -121,121 +143,121 @@ jobs:
               left[idx:idx+length] += sig[:length] * l_gain
               right[idx:idx+length] += sig[:length] * r_gain
 
-          def make_sub_boom(dur=1.4, f_start=110.0, f_end=28.0, amp=0.85):
+          def make_sub_impact(dur=1.4, f_start=115.0, f_end=26.0, amp=0.9):
               lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
               freq = np.linspace(f_start, f_end, len(lt))
               phase = 2 * np.pi * np.cumsum(freq) / SR
-              env = np.exp(-lt * 3.8) * (1.0 - np.exp(-lt * 80.0))
-              punch = np.sin(phase) + 0.3 * np.tanh(2.5 * np.sin(phase * 0.5))
-              return punch * env * amp
+              env = np.exp(-lt * 3.6) * (1.0 - np.exp(-lt * 90.0))
+              sig = np.sin(phase) + 0.35 * np.tanh(2.4 * np.sin(phase * 0.5))
+              return sig * env * amp
 
-          def make_whoosh(dur=0.55, f_low=180.0, f_high=1600.0, amp=0.55):
+          def make_whoosh(dur=0.52, f_low=160.0, f_high=1850.0, amp=0.6):
               lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
-              np.random.seed(42)
               noise = np.random.normal(0, 1, len(lt))
-              # Smooth bandpass emulation via modulated carrier + filtered envelope
               sweep = np.sin(2 * np.pi * np.cumsum(np.linspace(f_low, f_high, len(lt))) / SR)
-              env = np.sin(np.pi * lt / dur) ** 2.2
-              kernel = np.ones(45) / 45.0
+              env = np.sin(np.pi * lt / dur) ** 2.1
+              kernel = np.ones(40) / 40.0
               smooth_noise = np.convolve(noise, kernel, mode='same')
-              return (smooth_noise * 0.75 + sweep * 0.35) * env * amp
+              return (smooth_noise * 0.7 + sweep * 0.4) * env * amp
 
-          def make_riser(dur=3.5, f0=120.0, f1=1800.0, amp=0.45):
+          def make_riser(dur=3.2, f0=110.0, f1=1900.0, amp=0.45):
               lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
               freq = f0 * ((f1 / f0) ** (lt / dur))
               phase = 2 * np.pi * np.cumsum(freq) / SR
-              env = (lt / dur) ** 2.5 * np.sin(np.pi * lt / dur) ** 0.4
-              shimmer = np.sin(phase) + 0.4 * np.sin(phase * 1.5) + 0.2 * np.cos(phase * 2.01)
-              return shimmer * env * amp
+              env = (lt / dur) ** 2.4 * np.sin(np.pi * lt / dur) ** 0.4
+              return (np.sin(phase) + 0.35 * np.sin(phase * 1.5)) * env * amp
 
-          def make_electric_crackle(dur=1.0, density=0.015, amp=0.45):
+          def make_build_snap_click(pitch=420.0, amp=0.55):
+              """Crisp mechanical ratchet/snap/thud foley for 0% -> 100% stop-motion assembly"""
+              dur = 0.14
               lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
-              out = np.zeros_like(lt)
-              buzz = np.sign(np.sin(2 * np.pi * 120.0 * lt)) * 0.15 + np.sin(2 * np.pi * 240.0 * lt) * 0.15
-              spikes = (np.random.rand(len(lt)) < density).astype(float) * np.random.uniform(-1, 1, len(lt))
-              kernel = np.exp(-np.linspace(0, 1, 120) * 12.0)
-              sparks = np.convolve(spikes, kernel, mode='same')
-              env = np.sin(np.pi * lt / dur) ** 0.6
-              return (buzz + sparks * 1.4) * env * amp
+              thud = np.sin(2 * np.pi * (pitch * 0.35) * np.exp(-lt * 25.0) * lt) * np.exp(-lt * 28.0)
+              click = np.sin(2 * np.pi * pitch * lt) * np.exp(-lt * 65.0)
+              metal_ring = np.sin(2 * np.pi * (pitch * 2.4) * lt) * np.exp(-lt * 45.0) * 0.35
+              return (thud * 0.7 + click * 0.6 + metal_ring) * amp
 
-          def make_heartbeat(amp=0.8):
-              # Lub-Dub organic squishy muscle thump
-              dur = 0.65
+          def make_seismic_rumble(dur=3.5, amp=0.65):
               lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
-              lub_env = np.exp(-((lt - 0.08) ** 2) / 0.0018)
-              dub_env = np.exp(-((lt - 0.28) ** 2) / 0.0012) * 0.85
-              lub = np.sin(2 * np.pi * 52.0 * lt) * lub_env
-              dub = np.sin(2 * np.pi * 64.0 * lt) * dub_env
-              squish = np.sin(2 * np.pi * 220.0 * lt + np.sin(2 * np.pi * 35.0 * lt) * 4.0) * (lub_env + dub_env) * 0.18
-              return (lub + dub + squish) * amp
+              low_carrier = np.sin(2 * np.pi * 34.0 * lt) + 0.6 * np.sin(2 * np.pi * 51.0 * lt)
+              flutter = 0.5 + 0.5 * np.sin(2 * np.pi * 11.5 * lt)
+              env = np.sin(np.pi * lt / dur) ** 0.7
+              return low_carrier * flutter * env * amp
 
-          # 1. Subtle Ambient Medical Drone & Tension Bed (0.0s - 36.0s)
-          drone_env = np.ones(N)
-          drone_env[int(26.5*SR):int(30.0*SR)] = 0.15  # Drop out during flatline suspense
-          drone = (np.sin(2 * np.pi * 48.0 * t) * 0.12 + np.sin(2 * np.pi * 72.0 * t) * 0.07) * drone_env
-          add_stereo(drone, 0.0, pan=0.0)
+          def make_hydraulic_hiss(dur=1.8, amp=0.5):
+              lt = np.linspace(0, dur, int(SR * dur), endpoint=False)
+              noise = np.random.normal(0, 1, len(lt))
+              kernel = np.array([1.0, -0.85])
+              hi_noise = np.convolve(noise, kernel, mode='same')
+              env = np.exp(-lt * 2.2) * (1.0 - np.exp(-lt * 40.0))
+              return hi_noise * env * amp * 0.4
 
-          # 2. Scene 1 (0.0s - 3.5s): Chaotic V-Fib Flutter + Electric Sparks + ECG Rapid Alarm
-          add_stereo(make_sub_boom(1.2, 130, 32, 0.9), 0.0)
-          for s_t in np.linspace(0.1, 3.2, 14):
-              add_stereo(make_heartbeat(amp=0.35), s_t, pan=np.sin(s_t*5)*0.4)
-          add_stereo(make_electric_crackle(3.4, density=0.018, amp=0.45), 0.05)
+          np.random.seed(2026)
 
-          # J-CUT Transition 1->2 (Lead by 0.25s at 3.25s)
-          add_stereo(make_whoosh(0.55, 220, 1900, 0.65), 3.25, pan=-0.3)
+          # 1. Subtle Ambient Engineering Drone Bed (0.0s - 36.0s)
+          bed = (np.sin(2 * np.pi * 44.0 * t) * 0.11 + np.sin(2 * np.pi * 66.0 * t) * 0.06)
+          add_stereo(bed, 0.0, pan=0.0)
 
-          # 3. Scene 2 (3.5s - 8.0s): X-Ray Cutaway Hum + Scanning Shimmer
-          add_stereo(make_riser(4.2, 180, 950, 0.35), 3.5, pan=0.2)
-          add_stereo(make_electric_crackle(4.0, density=0.01, amp=0.3), 3.7)
+          # 2. Scene 1 (0.0s - 3.5s): 9.0 Earthquake Seismic Rumble + Structural Steel Groan
+          add_stereo(make_sub_impact(1.3, 120, 28, 0.95), 0.0)
+          add_stereo(make_seismic_rumble(3.4, 0.75), 0.05)
 
-          # J-CUT Transition 2->3 (Lead by 0.25s at 7.75s)
-          add_stereo(make_whoosh(0.5, 300, 2200, 0.6), 7.75, pan=0.35)
+          # J-CUT 1->2 (Lead by 0.25s at 3.25s)
+          add_stereo(make_whoosh(0.55, 180, 1700, 0.65), 3.25, pan=-0.35)
 
-          # 4. Scene 3 (8.0s - 12.5s): Nodal Storm & Synaptic Misfires
-          for n_t in np.linspace(8.1, 12.1, 11):
-              add_stereo(make_electric_crackle(0.32, density=0.03, amp=0.5), n_t, pan=np.cos(n_t*7)*0.6)
+          # 3. Scene 2 (3.5s - 8.5s): 0% -> 40% Foundation Piles Firing & Core Boolean Build
+          for i, pile_t in enumerate(np.linspace(3.6, 6.2, 24)):
+              pitch = 260.0 + i * 12.0
+              add_stereo(make_build_snap_click(pitch=pitch, amp=0.6), pile_t, pan=np.sin(i)*0.5)
+          add_stereo(make_riser(2.4, 180, 920, 0.45), 6.0)
 
-          # J-CUT Transition 3->4 (Lead by 0.25s at 12.25s)
-          add_stereo(make_whoosh(0.6, 150, 1400, 0.7), 12.25, pan=0.0)
+          # J-CUT 2->3 (Lead by 0.25s at 8.25s)
+          add_stereo(make_whoosh(0.5, 240, 2100, 0.65), 8.25, pan=0.35)
 
-          # 5. Scene 4 (12.5s - 17.0s): Heavy Metallic Paddle Impact + High-Pitch Capacitor Charge Riser
-          add_stereo(make_sub_boom(0.9, 160, 40, 0.85), 13.0) # Paddle slam
-          add_stereo(make_riser(3.8, 450, 3800, 0.65), 13.1)  # Classic defibrillator charge whine
+          # 4. Scene 3 (8.5s - 14.0s): 40% -> 100% Rapid Skyscraper Floor-by-Floor Stop-Motion Assembly
+          for i, fl_t in enumerate(np.linspace(8.6, 13.7, 45)):
+              pitch = 340.0 + i * 18.0
+              add_stereo(make_build_snap_click(pitch=pitch, amp=0.58), fl_t, pan=np.cos(i*0.8)*0.45)
+          add_stereo(make_sub_impact(1.0, 140, 35, 0.85), 13.75)
 
-          # J-CUT Transition 4->5 (Lead by 0.25s at 16.75s)
-          add_stereo(make_whoosh(0.45, 400, 2800, 0.75), 16.75)
+          # J-CUT 3->4 (Lead by 0.25s at 13.75s)
+          add_stereo(make_whoosh(0.55, 300, 2400, 0.6), 13.75, pan=0.0)
 
-          # 6. Scene 5 (17.0s - 22.0s): 3,000-VOLT DISCHARGE CLIMAX
-          add_stereo(make_sub_boom(2.2, 180, 24, 1.0), 17.0)
-          add_stereo(make_electric_crackle(4.8, density=0.045, amp=0.8), 17.0)
+          # 5. Scene 4 (14.0s - 18.0s): X-Ray Cutaway Reveal Shimmer
+          add_stereo(make_riser(3.8, 220, 1450, 0.4), 14.0)
 
-          # J-CUT Transition 5->6 (Lead by 0.25s at 21.75s)
-          add_stereo(make_whoosh(0.6, 250, 1600, 0.6), 21.75, pan=-0.25)
+          # J-CUT 4->5 (Lead by 0.25s at 17.75s)
+          add_stereo(make_whoosh(0.5, 180, 1500, 0.65), 17.75, pan=-0.3)
 
-          # 7. Scene 6 (22.0s - 26.5s): Cellular Depolarization Wave Sweep
-          add_stereo(make_riser(4.3, 900, 140, 0.5), 22.0) # Downward power-down sweep
+          # 6. Scene 5 (18.0s - 22.5s): 0% -> 100% Tuned Mass Damper (730-Ton Steel Sphere Plates Dropping)
+          for i, plate_t in enumerate(np.linspace(18.1, 22.1, 28)):
+              pitch = 190.0 + i * 14.0
+              add_stereo(make_build_snap_click(pitch=pitch, amp=0.72), plate_t, pan=np.sin(i*1.3)*0.3)
+          add_stereo(make_sub_impact(1.2, 130, 30, 0.9), 22.15)
 
-          # J-CUT Transition 6->7 (Lead by 0.25s at 26.25s)
-          add_stereo(make_whoosh(0.4, 180, 800, 0.45), 26.25)
+          # J-CUT 5->6 (Lead by 0.25s at 22.25s)
+          add_stereo(make_whoosh(0.6, 150, 1900, 0.75), 22.25)
 
-          # 8. Scene 7 (26.5s - 31.0s): The 1.5s Flatline Tone -> SA Node Golden Spark at 29.8s
-          flat_dur = 3.1
-          ft = np.linspace(0, flat_dur, int(SR * flat_dur), endpoint=False)
-          flatline_tone = np.sin(2 * np.pi * 1000.0 * ft) * 0.22 * (1.0 - np.exp(-ft * 30.0))
-          add_stereo(flatline_tone, 26.6, pan=0.0)
-          # SA Node Ignition Spark at 29.8s
-          add_stereo(make_sub_boom(1.1, 140, 32, 0.9), 29.8)
-          add_stereo(make_electric_crackle(0.8, density=0.03, amp=0.6), 29.8)
+          # 7. Scene 6 (22.5s - 27.0s): Massive Seismic Hit & 730-Ton Counter-Swing Whooshes
+          add_stereo(make_sub_impact(1.8, 150, 24, 1.0), 22.5)
+          add_stereo(make_seismic_rumble(4.3, 0.8), 22.55)
+          add_stereo(make_whoosh(1.1, 110, 680, 0.85), 23.4, pan=0.6)
+          add_stereo(make_whoosh(1.1, 110, 680, 0.85), 25.1, pan=-0.6)
 
-          # J-CUT Transition 7->8 (Lead by 0.25s at 30.75s)
-          add_stereo(make_whoosh(0.55, 200, 1800, 0.65), 30.75)
+          # J-CUT 6->7 (Lead by 0.25s at 26.75s)
+          add_stereo(make_whoosh(0.45, 280, 1900, 0.6), 26.75)
 
-          # 9. Scene 8 (31.0s - 36.0s): Powerful Synchronized Sinus Rhythm Heartbeats + Blood Surge
-          for beat_t in [31.1, 32.1, 33.1, 34.1, 35.1]:
-              add_stereo(make_heartbeat(amp=0.95), beat_t, pan=0.0)
-              add_stereo(make_sub_boom(0.6, 85, 34, 0.5), beat_t)
+          # 8. Scene 7 (27.0s - 31.5s): Hydraulic Bumper Compression & Thermal Hiss
+          for h_t in [27.2, 28.6, 30.0]:
+              add_stereo(make_hydraulic_hiss(1.2, 0.75), h_t, pan=0.2)
+              add_stereo(make_sub_impact(0.8, 95, 34, 0.7), h_t)
 
-          # Normalize pre-mastering wav
+          # J-CUT 7->8 (Lead by 0.25s at 31.25s)
+          add_stereo(make_whoosh(0.55, 220, 1800, 0.65), 31.25)
+
+          # 9. Scene 8 (31.5s - 36.0s): Stabilized Triumph Hero Finale
+          add_stereo(make_sub_impact(1.6, 120, 28, 0.9), 31.5)
+          add_stereo(make_riser(4.0, 140, 880, 0.45), 31.6)
+
           peak = max(np.max(np.abs(left)), np.max(np.abs(right)), 1e-6)
           left = (left / peak) * 0.88
           right = (right / peak) * 0.88
@@ -249,7 +271,7 @@ jobs:
               wf.setsampwidth(2)
               wf.setframerate(SR)
               wf.writeframes(interleaved.tobytes())
-          print("Raw procedural stereo SFX track written successfully.")
+          print("Procedural stereo SFX synced to 0-100% build generated.")
           EOF
           python3 generate_sfx.py
           
@@ -257,7 +279,7 @@ jobs:
           ffmpeg -y -i raw_sfx.wav -af "loudnorm=I=-14:TP=-1.5:LRA=11" -ar 44100 -ac 2 mastered_audio.wav
           ls -lh mastered_audio.wav
 
-      - name: Build Studio-Grade 3D Scene & Pack project.blend (`scene.py`)
+      - name: Build Studio-Grade 3D Scene, 0-100% Progressive Assembly & Vivid Color Pipeline (`scene.py`)
         env:
           RENDER_SAMPLES: ${{ github.event.inputs.samples || '28' }}
         run: |
@@ -272,13 +294,12 @@ jobs:
           random.seed(2026)
 
           # ==============================================================================
-          # 1. RESET SCENE & CONFIGURE CYCLES / AgX / MOTION BLUR / RESOLUTION
+          # 1. SCENE RESET, CYCLES CONFIG & VIVID ANTI-FADED AgX COLOR PIPELINE
           # ==============================================================================
           bpy.ops.wm.read_factory_settings(use_empty=True)
           scene = bpy.context.scene
-          scene.name = "Medical_Defibrillator_Reset"
+          scene.name = "Skyscraper_TMD_0_To_100_Build"
 
-          # Render Specifications: 1080x1920 Vertical (9:16), 30 FPS, 1080 Frames (36s)
           scene.render.engine = 'CYCLES'
           scene.cycles.device = 'CPU'
           samples = int(os.environ.get("RENDER_SAMPLES", "28"))
@@ -287,7 +308,7 @@ jobs:
           if hasattr(scene.cycles, 'denoiser'):
               scene.cycles.denoiser = 'OPENIMAGEDENOISE'
 
-          # Ray Bounces Optimization
+          # Ray Bounces (Fast, Crisp Reflections)
           scene.cycles.max_bounces = 4
           scene.cycles.diffuse_bounces = 2
           scene.cycles.glossy_bounces = 2
@@ -295,7 +316,7 @@ jobs:
           scene.cycles.volume_bounces = 1
           scene.cycles.transparent_max_bounces = 4
 
-          # Resolution & Framerate
+          # Vertical 9:16 (1080x1920) @ 30 FPS, 1080 Frames (36.0s)
           scene.render.resolution_x = 1080
           scene.render.resolution_y = 1920
           scene.render.resolution_percentage = 100
@@ -303,48 +324,91 @@ jobs:
           scene.frame_start = 1
           scene.frame_end = 1080
 
-          # Camera Optics: Shutter 0.5 Motion Blur
+          # Pro Camera Optics: Motion Blur Shutter 0.5
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.5
 
-          # Color Management: AgX High Contrast
+          # RULE 3: Vivid, Crisp, Non-Faded Color Management (AgX Punchy / High Contrast)
           try:
               scene.view_settings.view_transform = 'AgX'
-              scene.view_settings.look = 'AgX - High Contrast'
+              try:
+                  scene.view_settings.look = 'AgX - Punchy'
+              except Exception:
+                  scene.view_settings.look = 'AgX - High Contrast'
           except Exception:
               scene.view_settings.view_transform = 'Filmic'
               scene.view_settings.look = 'High Contrast'
-          scene.view_settings.exposure = 0.25
 
-          # Output PNG settings
+          scene.view_settings.exposure = 0.15
+          scene.view_settings.gamma = 1.0
+
           scene.render.image_settings.file_format = 'PNG'
           scene.render.image_settings.color_mode = 'RGBA'
           scene.render.image_settings.color_depth = '8'
 
           # ==============================================================================
-          # 2. HELPER UTILITIES: BOUNDING BOX SCALING, GROUNDING & ASSET SANITIZATION
+          # 2. EXTERNAL ASSET IMPORT, BOUNDING BOX NORMALIZATION & HSV COLOR BOOSTER
           # ==============================================================================
-          def strip_embedded_junk():
-              for obj in list(bpy.data.objects):
-                  if obj.type in {'CAMERA', 'LIGHT'}:
-                      bpy.data.objects.remove(obj, do_unlink=True)
+          def set_bsdf_input(bsdf, names, val):
+              for n in names:
+                  if n in bsdf.inputs:
+                      bsdf.inputs[n].default_value = val
+                      return bsdf.inputs[n]
+              return None
 
-          def normalize_and_center_object(obj, target_size=2.0, target_loc=Vector((0, 0, 0))):
+          def boost_material_vibrancy(mat, sat_boost=1.25, contrast_boost=0.15):
+              """RULE 3: Inject Hue/Saturation/Value (Sat 1.15-1.30) + Bright/Contrast so materials never look dull"""
+              if not mat or not mat.use_nodes:
+                  return
+              nodes = mat.node_tree.nodes
+              links = mat.node_tree.links
+              bsdf = None
+              for n in nodes:
+                  if n.type == 'BSDF_PRINCIPLED':
+                      bsdf = n
+                      break
+              if not bsdf or 'Base Color' not in bsdf.inputs:
+                  return
+              base_in = bsdf.inputs['Base Color']
+              if base_in.is_linked:
+                  orig_link = base_in.links[0]
+                  from_sock = orig_link.from_socket
+                  links.remove(orig_link)
+                  hsv = nodes.new('ShaderNodeHueSaturation')
+                  hsv.inputs['Saturation'].default_value = sat_boost
+                  hsv.inputs['Value'].default_value = 1.08
+                  bc = nodes.new('ShaderNodeBrightContrast')
+                  bc.inputs['Contrast'].default_value = contrast_boost
+                  links.new(from_sock, hsv.inputs['Color'])
+                  links.new(hsv.outputs['Color'], bc.inputs['Color'])
+                  links.new(bc.outputs['Color'], base_in)
+              else:
+                  c = list(base_in.default_value)
+                  avg = (c[0] + c[1] + c[2]) / 3.0
+                  for i in range(3):
+                      c[i] = max(0.0, min(1.0, avg + (c[i] - avg) * sat_boost))
+                  base_in.default_value = tuple(c)
+
+          def normalize_and_ground_object(obj, target_height=2.0, target_loc=Vector((0, 0, 0)), ground_bottom=True):
               bpy.context.view_layer.update()
-              bbox_corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
-              min_v = Vector((min(v.x for v in bbox_corners), min(v.y for v in bbox_corners), min(v.z for v in bbox_corners)))
-              max_v = Vector((max(v.x for v in bbox_corners), max(v.y for v in bbox_corners), max(v.z for v in bbox_corners)))
+              bbox = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+              min_v = Vector((min(v.x for v in bbox), min(v.y for v in bbox), min(v.z for v in bbox)))
+              max_v = Vector((max(v.x for v in bbox), max(v.y for v in bbox), max(v.z for v in bbox)))
               dims = max_v - min_v
               max_dim = max(dims.x, dims.y, dims.z, 0.0001)
-              scale_factor = target_size / max_dim
-              obj.scale = obj.scale * scale_factor
+              obj.scale = obj.scale * (target_height / max_dim)
               bpy.context.view_layer.update()
-              bbox_corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
-              center = sum(bbox_corners, Vector((0, 0, 0))) / 8.0
-              obj.location += (target_loc - center)
+              bbox = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+              min_z = min(v.z for v in bbox)
+              center = sum(bbox, Vector((0, 0, 0))) / 8.0
+              if ground_bottom:
+                  offset = Vector((target_loc.x - center.x, target_loc.y - center.y, target_loc.z - min_z))
+              else:
+                  offset = target_loc - center
+              obj.location += offset
               bpy.context.view_layer.update()
 
-          def import_verified_mesh(filepath, name):
+          def import_external_asset(filepath, name):
               if not os.path.exists(filepath) or os.path.getsize(filepath) < 10240:
                   return None
               before = set(bpy.data.objects)
@@ -357,7 +421,7 @@ jobs:
                       else:
                           bpy.ops.import_scene.obj(filepath=filepath)
               except Exception as e:
-                  print(f"Import notice for {filepath}: {e}")
+                  print(f"Import note for {filepath}: {e}")
                   return None
               after = set(bpy.data.objects) - before
               meshes = [o for o in after if o.type == 'MESH']
@@ -369,6 +433,8 @@ jobs:
               bpy.ops.object.select_all(action='DESELECT')
               for m in meshes:
                   m.select_set(True)
+                  for mat in m.data.materials:
+                      boost_material_vibrancy(mat, sat_boost=1.26, contrast_boost=0.16)
               bpy.context.view_layer.objects.active = meshes[0]
               if len(meshes) > 1:
                   bpy.ops.object.join()
@@ -378,646 +444,487 @@ jobs:
               return joined
 
           # ==============================================================================
-          # 3. AAA PROCEDURAL PBR & ANIMATED SHADER NODE TREES
+          # 3. VIVID, CRISP PBR MATERIALS + ANIMATED STATE-CHANGE & X-RAY SHADERS
           # ==============================================================================
-          def set_bsdf_input(bsdf, names, val):
-              for n in names:
-                  if n in bsdf.inputs:
-                      bsdf.inputs[n].default_value = val
-                      return bsdf.inputs[n]
-              return None
-
-          def build_heart_myocardium_shader():
-              mat = bpy.data.materials.new(name="AAA_Myocardium_Shader")
-              mat.use_nodes = True
-              nodes = mat.node_tree.nodes
-              links = mat.node_tree.links
-              nodes.clear()
-
-              out = nodes.new('ShaderNodeOutputMaterial')
-              bsdf = nodes.new('ShaderNodeBsdfPrincipled')
-              tex_coord = nodes.new('ShaderNodeTexCoord')
-
-              # Organic Coronary Vein Voronoi + Muscular Noise
-              noise = nodes.new('ShaderNodeTexNoise')
-              noise.inputs['Scale'].default_value = 9.5
-              noise.inputs['Detail'].default_value = 8.0
-              noise.inputs['Roughness'].default_value = 0.65
-
-              voronoi = nodes.new('ShaderNodeTexVoronoi')
-              voronoi.feature = 'DISTANCE_TO_EDGE'
-              voronoi.inputs['Scale'].default_value = 14.0
-
-              ramp = nodes.new('ShaderNodeValToRGB')
-              ramp.color_ramp.elements[0].position = 0.04
-              ramp.color_ramp.elements[0].color = (0.14, 0.01, 0.02, 1.0) # Deep venous crimson
-              ramp.color_ramp.elements[1].position = 0.35
-              ramp.color_ramp.elements[1].color = (0.58, 0.04, 0.06, 1.0) # Rich wet myocardium
-
-              bump = nodes.new('ShaderNodeBump')
-              bump.inputs['Strength'].default_value = 0.25
-              bump.inputs['Distance'].default_value = 0.02
-
-              # Subsurface Scattering & Wet Coat
-              set_bsdf_input(bsdf, ['Roughness'], 0.16)
-              set_bsdf_input(bsdf, ['Subsurface Weight', 'Subsurface'], 0.65)
-              set_bsdf_input(bsdf, ['Subsurface Radius'], (1.0, 0.18, 0.12))
-              set_bsdf_input(bsdf, ['Coat Weight', 'Clearcoat'], 0.85)
-              set_bsdf_input(bsdf, ['Coat Roughness', 'Clearcoat Roughness'], 0.08)
-
-              # Animated State-Change Emission (V-Fib Red Chaos -> 3000V Cyan Depolarization -> Sinus Gold)
-              em_color = nodes.new('ShaderNodeRGB')
-              em_color.name = "Heart_State_Color"
-              em_color.outputs[0].default_value = (1.0, 0.12, 0.35, 1.0)
-
-              fresnel = nodes.new('ShaderNodeFresnel')
-              fresnel.inputs['IOR'].default_value = 1.42
-
-              em_mult = nodes.new('ShaderNodeMath')
-              em_mult.name = "Heart_Emission_Strength"
-              em_mult.operation = 'MULTIPLY'
-              em_mult.inputs[1].default_value = 1.2
-
-              links.new(tex_coord.outputs['Object'], noise.inputs['Vector'])
-              links.new(tex_coord.outputs['Object'], voronoi.inputs['Vector'])
-              links.new(voronoi.outputs['Distance'], ramp.inputs['Fac'])
-              links.new(ramp.outputs['Color'], bsdf.inputs['Base Color'])
-              links.new(noise.outputs['Fac'], bump.inputs['Height'])
-              links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
-              links.new(fresnel.outputs['Fac'], em_mult.inputs[0])
-
-              if 'Emission Color' in bsdf.inputs:
-                  links.new(em_color.outputs['Color'], bsdf.inputs['Emission Color'])
-                  links.new(em_mult.outputs['Value'], bsdf.inputs['Emission Strength'])
-              elif 'Emission' in bsdf.inputs:
-                  links.new(em_color.outputs['Color'], bsdf.inputs['Emission'])
-
-              links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
-
-              # Keyframe State Transitions across Scenes 1-8
-              # Scene 1-4: Erratic crimson bio-electric glow
-              em_color.outputs[0].default_value = (1.0, 0.1, 0.25, 1.0)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=1)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=500)
-              em_mult.inputs[1].default_value = 1.6
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=1)
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=500)
-
-              # Scene 5 (F511-F660): 3,000V Cyan-White Electrical Surge
-              em_color.outputs[0].default_value = (0.15, 0.85, 1.0, 1.0)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=520)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=650)
-              em_mult.inputs[1].default_value = 18.0
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=525)
-              em_mult.inputs[1].default_value = 9.0
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=650)
-
-              # Scene 6 (F661-F795): Uniform Golden-Cyan Depolarization Sweep
-              em_color.outputs[0].default_value = (0.2, 1.0, 0.75, 1.0)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=720)
-              em_mult.inputs[1].default_value = 5.5
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=720)
-
-              # Scene 7 (F796-F930): Flatline Dark Stasis -> SA Node Ignition at F895
-              em_mult.inputs[1].default_value = 0.08
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=805)
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=890)
-              em_color.outputs[0].default_value = (1.0, 0.72, 0.15, 1.0)
-              em_color.outputs[0].keyframe_insert(data_path="default_value", frame=895)
-              em_mult.inputs[1].default_value = 12.0
-              em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=902)
-
-              # Scene 8 (F931-F1080): Healthy Rhythmic Sinus Beats
-              for beat_f in [935, 965, 995, 1025, 1055]:
-                  em_mult.inputs[1].default_value = 6.5
-                  em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=beat_f)
-                  em_mult.inputs[1].default_value = 0.7
-                  em_mult.inputs[1].keyframe_insert(data_path="default_value", frame=beat_f + 15)
-
-              return mat
-
-          def build_xray_cutaway_bone_shader():
-              """Zack D. Films Signature X-Ray Fresnel Cutaway Reveal Shader"""
-              mat = bpy.data.materials.new(name="AAA_Bone_XRay_Cutaway")
-              mat.use_nodes = True
-              nodes = mat.node_tree.nodes
-              links = mat.node_tree.links
-              nodes.clear()
-
-              out = nodes.new('ShaderNodeOutputMaterial')
-              mix_shader = nodes.new('ShaderNodeMixShader')
-              mix_shader.name = "XRay_Blend_Switch"
-
-              # Realistic Bone BSDF
-              bone_bsdf = nodes.new('ShaderNodeBsdfPrincipled')
-              set_bsdf_input(bone_bsdf, ['Base Color'], (0.86, 0.82, 0.73, 1.0))
-              set_bsdf_input(bone_bsdf, ['Roughness'], 0.38)
-              set_bsdf_input(bone_bsdf, ['Subsurface Weight', 'Subsurface'], 0.3)
-
-              # X-Ray Holographic Fresnel Shader (Transparent center + Glowing Cyan Rim)
-              xray_mix = nodes.new('ShaderNodeMixShader')
-              transp = nodes.new('ShaderNodeBsdfTransparent')
-              emiss = nodes.new('ShaderNodeEmission')
-              emiss.inputs['Color'].default_value = (0.08, 0.78, 1.0, 1.0)
-              emiss.inputs['Strength'].default_value = 4.5
-              layer_w = nodes.new('ShaderNodeLayerWeight')
-              layer_w.inputs['Blend'].default_value = 0.35
-
-              links.new(layer_w.outputs['Facing'], xray_mix.inputs['Fac'])
-              links.new(transp.outputs['BSDF'], xray_mix.inputs[1])
-              links.new(emiss.outputs['Emission'], xray_mix.inputs[2])
-
-              links.new(bone_bsdf.outputs['BSDF'], mix_shader.inputs[1])
-              links.new(xray_mix.outputs['Shader'], mix_shader.inputs[2])
-              links.new(mix_shader.outputs['Shader'], out.inputs['Surface'])
-
-              # Keyframe Cutaway Reveal in Scene 2 (F106-F240)
-              mix_shader.inputs['Fac'].default_value = 0.15
-              mix_shader.inputs['Fac'].keyframe_insert(data_path="default_value", frame=1)
-              mix_shader.inputs['Fac'].keyframe_insert(data_path="default_value", frame=105)
-              mix_shader.inputs['Fac'].default_value = 0.92 # Full X-Ray Cutaway active!
-              mix_shader.inputs['Fac'].keyframe_insert(data_path="default_value", frame=145)
-              mix_shader.inputs['Fac'].keyframe_insert(data_path="default_value", frame=930)
-              mix_shader.inputs['Fac'].default_value = 0.45
-              mix_shader.inputs['Fac'].keyframe_insert(data_path="default_value", frame=1000)
-
-              return mat
-
-          def build_brushed_steel_shader():
-              mat = bpy.data.materials.new(name="AAA_Paddle_Brushed_Steel")
+          def make_vivid_pbr_material(name, base_col, metallic=0.0, roughness=0.25, emission_col=None, emission_str=0.0, coat=0.4):
+              mat = bpy.data.materials.new(name=name)
               mat.use_nodes = True
               nodes = mat.node_tree.nodes
               links = mat.node_tree.links
               bsdf = nodes.get("Principled BSDF")
-              set_bsdf_input(bsdf, ['Base Color'], (0.82, 0.85, 0.88, 1.0))
-              set_bsdf_input(bsdf, ['Metallic'], 0.96)
-              set_bsdf_input(bsdf, ['Roughness'], 0.18)
-              set_bsdf_input(bsdf, ['Anisotropic'], 0.65)
+
+              rgb = nodes.new('ShaderNodeRGB')
+              rgb.outputs[0].default_value = base_col
+              hsv = nodes.new('ShaderNodeHueSaturation')
+              hsv.inputs['Saturation'].default_value = 1.24
+              hsv.inputs['Value'].default_value = 1.05
+              bc = nodes.new('ShaderNodeBrightContrast')
+              bc.inputs['Contrast'].default_value = 0.18
+
+              tex_c = nodes.new('ShaderNodeTexCoord')
+              noise = nodes.new('ShaderNodeTexNoise')
+              noise.inputs['Scale'].default_value = 18.0
+              noise.inputs['Detail'].default_value = 6.0
+              bump = nodes.new('ShaderNodeBump')
+              bump.inputs['Strength'].default_value = 0.06
+              bump.inputs['Distance'].default_value = 0.01
+
+              links.new(rgb.outputs['Color'], hsv.inputs['Color'])
+              links.new(hsv.outputs['Color'], bc.inputs['Color'])
+              links.new(bc.outputs['Color'], bsdf.inputs['Base Color'])
+              links.new(tex_c.outputs['Object'], noise.inputs['Vector'])
+              links.new(noise.outputs['Fac'], bump.inputs['Height'])
+              links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
+
+              set_bsdf_input(bsdf, ['Metallic'], metallic)
+              set_bsdf_input(bsdf, ['Roughness'], roughness)
+              set_bsdf_input(bsdf, ['Coat Weight', 'Clearcoat'], coat)
+              if emission_col and emission_str > 0.0:
+                  set_bsdf_input(bsdf, ['Emission Color', 'Emission'], emission_col)
+                  set_bsdf_input(bsdf, ['Emission Strength'], emission_str)
               return mat
 
-          def build_polymer_handle_shader():
-              mat = bpy.data.materials.new(name="AAA_Medical_Polymer")
-              mat.use_nodes = True
-              bsdf = mat.node_tree.nodes.get("Principled BSDF")
-              set_bsdf_input(bsdf, ['Base Color'], (0.12, 0.14, 0.17, 1.0))
-              set_bsdf_input(bsdf, ['Roughness'], 0.42)
-              set_bsdf_input(bsdf, ['Coat Weight', 'Clearcoat'], 0.3)
-              return mat
+          mat_concrete = make_vivid_pbr_material("AAA_Reinforced_Concrete", (0.28, 0.31, 0.35, 1.0), metallic=0.05, roughness=0.55, coat=0.1)
+          mat_crimson_steel = make_vivid_pbr_material("AAA_Structural_Crimson_Steel", (0.85, 0.08, 0.11, 1.0), metallic=0.82, roughness=0.22, coat=0.6)
+          mat_gold_tmd = make_vivid_pbr_material("AAA_730Ton_Safety_Gold", (1.0, 0.68, 0.04, 1.0), metallic=0.92, roughness=0.16, coat=0.85)
+          mat_dark_gunmetal = make_vivid_pbr_material("AAA_Heavy_Gunmetal", (0.14, 0.17, 0.22, 1.0), metallic=0.9, roughness=0.25, coat=0.5)
+          mat_laser_slice = make_vivid_pbr_material("AAA_Build_Laser_Edge", (1.0, 0.35, 0.02, 1.0), metallic=0.0, roughness=0.1, emission_col=(1.0, 0.42, 0.05, 1.0), emission_str=28.0)
 
-          def build_lightning_plasma_shader():
-              mat = bpy.data.materials.new(name="AAA_3000V_Plasma_Arc")
+          def build_xray_curtain_wall_shader():
+              """Zack D. Films Signature X-Ray Cutaway Shader: Vivid Cobalt Architectural Glass -> Cyan Fresnel Wireframe"""
+              mat = bpy.data.materials.new(name="AAA_Cobalt_Glass_XRay_Cutaway")
               mat.use_nodes = True
               nodes = mat.node_tree.nodes
               links = mat.node_tree.links
               nodes.clear()
-              out = nodes.new('ShaderNodeOutputMaterial')
-              emiss = nodes.new('ShaderNodeEmission')
-              emiss.name = "Lightning_Emission"
-              emiss.inputs['Color'].default_value = (0.28, 0.88, 1.0, 1.0)
-              emiss.inputs['Strength'].default_value = 0.0
-              links.new(emiss.outputs['Emission'], out.inputs['Surface'])
 
-              # Keyframe 3,000V Flash in Scene 5 (F511-F660)
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=1)
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=509)
-              emiss.inputs['Strength'].default_value = 48.0
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=515)
-              emiss.inputs['Strength'].default_value = 14.0
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=560)
-              emiss.inputs['Strength'].default_value = 42.0
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=600)
-              emiss.inputs['Strength'].default_value = 0.0
-              emiss.inputs['Strength'].keyframe_insert(data_path="default_value", frame=662)
+              out = nodes.new('ShaderNodeOutputMaterial')
+              mix_s = nodes.new('ShaderNodeMixShader')
+
+              glass_bsdf = nodes.new('ShaderNodeBsdfPrincipled')
+              set_bsdf_input(glass_bsdf, ['Base Color'], (0.04, 0.42, 0.88, 1.0))
+              set_bsdf_input(glass_bsdf, ['Metallic'], 0.35)
+              set_bsdf_input(glass_bsdf, ['Roughness'], 0.06)
+              set_bsdf_input(glass_bsdf, ['Transmission Weight', 'Transmission'], 0.65)
+              set_bsdf_input(glass_bsdf, ['Coat Weight', 'Clearcoat'], 0.9)
+
+              xray_mix = nodes.new('ShaderNodeMixShader')
+              transp = nodes.new('ShaderNodeBsdfTransparent')
+              emiss = nodes.new('ShaderNodeEmission')
+              emiss.inputs['Color'].default_value = (0.05, 0.88, 1.0, 1.0)
+              emiss.inputs['Strength'].default_value = 6.5
+              lw = nodes.new('ShaderNodeLayerWeight')
+              lw.inputs['Blend'].default_value = 0.28
+
+              links.new(lw.outputs['Facing'], xray_mix.inputs['Fac'])
+              links.new(transp.outputs['BSDF'], xray_mix.inputs[1])
+              links.new(emiss.outputs['Emission'], xray_mix.inputs[2])
+
+              links.new(glass_bsdf.outputs['BSDF'], mix_s.inputs[1])
+              links.new(xray_mix.outputs['Shader'], mix_s.inputs[2])
+              links.new(mix_s.outputs['Shader'], out.inputs['Surface'])
+
+              mix_s.inputs['Fac'].default_value = 0.0
+              mix_s.inputs['Fac'].keyframe_insert(data_path="default_value", frame=1)
+              mix_s.inputs['Fac'].keyframe_insert(data_path="default_value", frame=415)
+              mix_s.inputs['Fac'].default_value = 0.94
+              mix_s.inputs['Fac'].keyframe_insert(data_path="default_value", frame=455)
+              mix_s.inputs['Fac'].keyframe_insert(data_path="default_value", frame=935)
+              mix_s.inputs['Fac'].default_value = 0.35
+              mix_s.inputs['Fac'].keyframe_insert(data_path="default_value", frame=970)
               return mat
 
-          # ==============================================================================
-          # 4. HYBRID ASSET LOADING + AAA PROCEDURAL MODELING (bmesh + Modifiers)
-          # ==============================================================================
-          heart_mat = build_heart_myocardium_shader()
-          xray_bone_mat = build_xray_cutaway_bone_shader()
-          steel_mat = build_brushed_steel_shader()
-          polymer_mat = build_polymer_handle_shader()
-          plasma_mat = build_lightning_plasma_shader()
+          def build_thermal_hydraulic_shader():
+              """Animated State-Change Shader: Brushed Chrome -> Glowing 1,200F Molten Orange during Seismic Damping"""
+              mat = bpy.data.materials.new(name="AAA_Thermal_Hydraulic_Shader")
+              mat.use_nodes = True
+              nodes = mat.node_tree.nodes
+              links = mat.node_tree.links
+              bsdf = nodes.get("Principled BSDF")
+              set_bsdf_input(bsdf, ['Base Color'], (0.82, 0.86, 0.92, 1.0))
+              set_bsdf_input(bsdf, ['Metallic'], 0.95)
+              set_bsdf_input(bsdf, ['Roughness'], 0.14)
 
-          def create_aaa_procedural_heart():
-              """Studio-grade multi-chamber anatomical heart with Aortic Arch, Superior Vena Cava & Coronary Vessels"""
+              em_col = nodes.new('ShaderNodeRGB')
+              em_col.outputs[0].default_value = (1.0, 0.28, 0.02, 1.0)
+              em_val = nodes.new('ShaderNodeValue')
+              em_val.outputs[0].default_value = 0.0
+
+              if 'Emission Color' in bsdf.inputs:
+                  links.new(em_col.outputs['Color'], bsdf.inputs['Emission Color'])
+                  links.new(em_val.outputs['Value'], bsdf.inputs['Emission Strength'])
+
+              em_val.outputs[0].keyframe_insert(data_path="default_value", frame=1)
+              em_val.outputs[0].keyframe_insert(data_path="default_value", frame=690)
+              for peak_f in [740, 835, 880, 920]:
+                  em_val.outputs[0].default_value = 24.0
+                  em_val.outputs[0].keyframe_insert(data_path="default_value", frame=peak_f)
+                  em_val.outputs[0].default_value = 4.5
+                  em_val.outputs[0].keyframe_insert(data_path="default_value", frame=peak_f + 20)
+              em_val.outputs[0].default_value = 0.5
+              em_val.outputs[0].keyframe_insert(data_path="default_value", frame=960)
+              return mat
+
+          mat_xray_glass = build_xray_curtain_wall_shader()
+          mat_thermal_piston = build_thermal_hydraulic_shader()
+
+          # ==============================================================================
+          # 4. HELPER: STAGGERED 0% -> 100% STOP-MOTION POP-IN ANIMATION GENERATOR
+          # ==============================================================================
+          def animate_stop_motion_pop_in(obj, appear_frame, duration=7, drop_height=1.2):
+              rest_loc = obj.location.copy()
+              rest_scale = obj.scale.copy()
+
+              obj.scale = Vector((0.001, 0.001, 0.001))
+              obj.location = rest_loc + Vector((0.0, 0.0, drop_height))
+              obj.keyframe_insert(data_path="scale", frame=1)
+              obj.keyframe_insert(data_path="location", frame=1)
+              if appear_frame > 2:
+                  obj.keyframe_insert(data_path="scale", frame=appear_frame - 1)
+                  obj.keyframe_insert(data_path="location", frame=appear_frame - 1)
+
+              mid_f = appear_frame + max(2, int(duration * 0.6))
+              obj.scale = rest_scale * 1.12
+              obj.location = rest_loc - Vector((0.0, 0.0, drop_height * 0.05))
+              obj.keyframe_insert(data_path="scale", frame=mid_f)
+              obj.keyframe_insert(data_path="location", frame=mid_f)
+
+              end_f = appear_frame + duration
+              obj.scale = rest_scale
+              obj.location = rest_loc
+              obj.keyframe_insert(data_path="scale", frame=end_f)
+              obj.keyframe_insert(data_path="location", frame=end_f)
+
+          # ==============================================================================
+          # 5. BUILD URBAN BEDROCK PLAZA & 0% -> 100% SKYSCRAPER MEGASTRUCTURE
+          # ==============================================================================
+          bpy.ops.mesh.primitive_grid_add(x_subdivisions=40, y_subdivisions=40, size=36.0, location=(0, 0, 0))
+          ground = bpy.context.active_object
+          ground.name = "Bedrock_Foundation_Grid"
+          mat_ground = make_vivid_pbr_material("AAA_Dark_Asphalt_Grid", (0.06, 0.08, 0.11, 1.0), metallic=0.2, roughness=0.35)
+          ground.data.materials.append(mat_ground)
+
+          ext_box_proto = import_external_asset("assets/structural_box.glb", "External_Structural_Module")
+          if ext_box_proto:
+              normalize_and_ground_object(ext_box_proto, target_height=0.8, target_loc=Vector((0, 0, -50)), ground_bottom=False)
+
+          ext_spheres_proto = import_external_asset("assets/metal_spheres.glb", "External_MetalRoughSpheres")
+          if ext_spheres_proto:
+              normalize_and_ground_object(ext_spheres_proto, target_height=1.2, target_loc=Vector((0, 0, -50)), ground_bottom=False)
+
+          ext_skyscraper = import_external_asset("assets/sketchfab_skyscraper.glb", "External_Skyscraper_Shell")
+          ext_crane = import_external_asset("assets/sketchfab_crane.glb", "External_Tower_Crane")
+          ext_hydraulic = import_external_asset("assets/sketchfab_hydraulic.glb", "External_Hydraulic_Cylinder")
+
+          bpy.ops.object.empty_add(type='PLAIN_AXES', location=(0.0, 0.0, 0.0))
+          hero_tower_root = bpy.context.active_object
+          hero_tower_root.name = "Hero_TMD_Skyscraper_Root"
+
+          # --- STAGE A (0% -> 25% BUILD, Frames 110 - 185): 24 Deep Bedrock Concrete Piles ---
+          for p_idx in range(24):
+              angle = (p_idx / 24.0) * math.pi * 2.0
+              ring_r = 1.65 if p_idx < 16 else 0.95
+              px = math.cos(angle) * ring_r
+              py = math.sin(angle) * ring_r
+              bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.14, depth=2.2, location=(px, py, -0.6))
+              pile = bpy.context.active_object
+              pile.name = f"Foundation_Pile_{p_idx:02d}"
+              bev = pile.modifiers.new("Bevel", 'BEVEL')
+              bev.width = 0.015
+              pile.data.materials.append(mat_concrete)
+              pile.parent = hero_tower_root
+              appear_f = 112 + int((p_idx / 24.0) * 68)
+              animate_stop_motion_pop_in(pile, appear_f, duration=6, drop_height=1.8)
+
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.25))
+          pile_cap = bpy.context.active_object
+          pile_cap.scale = Vector((4.2, 4.2, 0.5))
+          pile_cap.data.materials.append(mat_concrete)
+          pile_cap.parent = hero_tower_root
+          animate_stop_motion_pop_in(pile_cap, 182, duration=8, drop_height=0.9)
+
+          # --- STAGE B (25% -> 50% BUILD, Frames 185 - 270): Animated Boolean Slice Central Concrete Core ---
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 7.5))
+          core_tower = bpy.context.active_object
+          core_tower.name = "Central_Reinforced_Core"
+          core_tower.scale = Vector((1.45, 1.45, 14.5))
+          core_bev = core_tower.modifiers.new("Bevel", 'BEVEL')
+          core_bev.width = 0.03
+          core_tower.data.materials.append(mat_concrete)
+          core_tower.parent = hero_tower_root
+
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 8.0))
+          bool_cutter = bpy.context.active_object
+          bool_cutter.name = "Core_Boolean_Build_Cutter"
+          bool_cutter.scale = Vector((5.5, 5.5, 16.0))
+          bool_cutter.hide_render = True
+
+          bool_mod = core_tower.modifiers.new(name="Progressive_0_100_Slice", type='BOOLEAN')
+          bool_mod.operation = 'DIFFERENCE'
+          bool_mod.object = bool_cutter
+
+          bool_cutter.location = Vector((0.0, 0.0, 7.8))
+          bool_cutter.keyframe_insert(data_path="location", frame=1)
+          bool_cutter.keyframe_insert(data_path="location", frame=185)
+          bool_cutter.location = Vector((0.0, 0.0, 23.8))
+          bool_cutter.keyframe_insert(data_path="location", frame=340)
+
+          bpy.ops.mesh.primitive_torus_add(major_radius=1.35, minor_radius=0.045, location=(0.0, 0.0, 0.5))
+          laser_ring = bpy.context.active_object
+          laser_ring.name = "Boolean_Build_Laser_Ring"
+          laser_ring.data.materials.append(mat_laser_slice)
+          laser_ring.parent = hero_tower_root
+          laser_ring.scale = Vector((0.001, 0.001, 0.001))
+          laser_ring.keyframe_insert(data_path="scale", frame=180)
+          laser_ring.scale = Vector((1.0, 1.0, 1.0))
+          laser_ring.keyframe_insert(data_path="scale", frame=186)
+          laser_ring.location = Vector((0.0, 0.0, 0.5))
+          laser_ring.keyframe_insert(data_path="location", frame=186)
+          laser_ring.location = Vector((0.0, 0.0, 14.8))
+          laser_ring.keyframe_insert(data_path="location", frame=340)
+          laser_ring.scale = Vector((0.001, 0.001, 0.001))
+          laser_ring.keyframe_insert(data_path="scale", frame=348)
+
+          # --- STAGE C (40% -> 100% BUILD, Frames 240 - 415): 30 Modular Outrigger Steel Floors & Curtain Wall ---
+          NUM_TIERS = 30
+          TOTAL_HEIGHT = 15.0
+          tier_h = TOTAL_HEIGHT / NUM_TIERS
+
+          for t_idx in range(NUM_TIERS):
+              z_pos = 0.6 + t_idx * tier_h
+              taper = 1.0 - 0.22 * (t_idx / float(NUM_TIERS))
+              tier_w = 1.65 * taper
+
               bm = bmesh.new()
-              bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=36, radius=1.0)
-              for v in bm.verts:
-                  x, y, z = v.co.x, v.co.y, v.co.z
-                  # Sculpt conical left/right ventricular apex & atrial chambers
-                  taper = 0.68 + 0.35 * ((z + 1.0) / 2.0)
-                  if z < 0:
-                      taper *= (1.0 + 0.25 * z)
-                  groove = -0.11 * math.exp(-((x - 0.15 * z) ** 2) / 0.08) # Interventricular sulcus
-                  v.co.x = x * taper * 0.92 + (0.12 if z < 0 else -0.05)
-                  v.co.y = (y * taper * 0.78) + groove
-                  v.co.z = z * 1.28
+              for cx in [-tier_w, tier_w]:
+                  for cy in [-tier_w, tier_w]:
+                      bmesh.ops.create_cube(bm, size=0.14, matrix=Matrix.Translation((cx, cy, 0.0)) @ Matrix.Scale(tier_h * 7.2, 4, (0, 0, 1)))
+              for side in [-tier_w, tier_w]:
+                  bmesh.ops.create_cube(bm, size=0.10, matrix=Matrix.Translation((0, side, tier_h * 0.45)) @ Matrix.Scale(tier_w * 20.0, 4, (1, 0, 0)))
+                  bmesh.ops.create_cube(bm, size=0.10, matrix=Matrix.Translation((side, 0, tier_h * 0.45)) @ Matrix.Scale(tier_w * 20.0, 4, (0, 1, 0)))
 
-              mesh = bpy.data.meshes.new("Procedural_Heart_Mesh")
-              bm.to_mesh(mesh)
+              t_mesh = bpy.data.meshes.new(f"Steel_Tier_Mesh_{t_idx:02d}")
+              bm.to_mesh(t_mesh)
               bm.free()
-              heart_obj = bpy.data.objects.new("Hero_Heart", mesh)
-              bpy.context.collection.objects.link(heart_obj)
+              steel_tier = bpy.data.objects.new(f"Steel_Outrigger_Tier_{t_idx:02d}", t_mesh)
+              steel_tier.location = Vector((0.0, 0.0, z_pos))
+              bpy.context.collection.objects.link(steel_tier)
+              steel_tier.data.materials.append(mat_crimson_steel)
+              steel_tier.parent = hero_tower_root
 
-              # Add Subdivision Surface + Organic Displace Modifiers
-              sub = heart_obj.modifiers.new(name="Subsurf", type='SUBSURF')
-              sub.levels = 2
-              sub.render_levels = 3
-              for poly in heart_obj.data.polygons:
-                  poly.use_smooth = True
-              return heart_obj
+              steel_appear_f = 240 + int((t_idx / float(NUM_TIERS)) * 145)
+              animate_stop_motion_pop_in(steel_tier, steel_appear_f, duration=6, drop_height=0.85)
 
-          # Attempt loading external Sketchfab Heart or GitHub RenderFormer Heart; enhance with procedural vessels
-          hero_heart = import_verified_mesh("assets/sketchfab_heart.glb", "Hero_Heart")
-          if hero_heart is None:
-              hero_heart = import_verified_mesh("assets/heart_core.obj", "Hero_Heart")
-          if hero_heart is None:
-              print("Building AAA Procedural Anatomical Heart...")
-              hero_heart = create_aaa_procedural_heart()
-          else:
-              print("Loaded verified external Heart asset! Applying studio normalization & organic modifiers.")
-              sub = hero_heart.modifiers.new(name="Subsurf", type='SUBSURF')
-              sub.levels = 1
-              sub.render_levels = 2
+              if ext_box_proto and (t_idx % 3 == 0):
+                  ext_mod = ext_box_proto.copy()
+                  ext_mod.data = ext_box_proto.data.copy()
+                  ext_mod.location = Vector((0.0, -tier_w * 0.85, z_pos))
+                  ext_mod.scale = Vector((0.35, 0.35, 0.35))
+                  bpy.context.collection.objects.link(ext_mod)
+                  ext_mod.parent = hero_tower_root
+                  animate_stop_motion_pop_in(ext_mod, steel_appear_f + 2, duration=5, drop_height=0.5)
 
-          normalize_and_center_object(hero_heart, target_size=2.2, target_loc=Vector((0.0, 0.0, 0.0)))
-          hero_heart.rotation_euler = Euler((0.15, -0.22, 0.1), 'XYZ')
-          if hero_heart.data.materials:
-              for i in range(len(hero_heart.data.materials)):
-                  hero_heart.data.materials[i] = heart_mat
-          else:
-              hero_heart.data.materials.append(heart_mat)
+              bm_g = bmesh.new()
+              bmesh.ops.create_cube(bm_g, size=1.0)
+              g_mesh = bpy.data.meshes.new(f"Curtain_Glass_Mesh_{t_idx:02d}")
+              bm_g.to_mesh(g_mesh)
+              bm_g.free()
+              glass_tier = bpy.data.objects.new(f"Curtain_Glass_Tier_{t_idx:02d}", g_mesh)
+              glass_tier.location = Vector((0.0, 0.0, z_pos))
+              glass_tier.scale = Vector((tier_w * 1.96, tier_w * 1.96, tier_h * 0.92))
+              bpy.context.collection.objects.link(glass_tier)
+              glass_tier.data.materials.append(mat_xray_glass)
+              glass_tier.parent = hero_tower_root
 
-          # Add Secondary Inner Myocardial Cutaway Core (using GitHub heart_core.obj or BMesh offset)
-          inner_core = import_verified_mesh("assets/heart_core.obj", "Heart_Inner_Core")
-          if inner_core is None:
-              inner_core = hero_heart.copy()
-              inner_core.data = hero_heart.data.copy()
-              bpy.context.collection.objects.link(inner_core)
-          normalize_and_center_object(inner_core, target_size=1.82, target_loc=Vector((0.0, 0.0, 0.0)))
-          inner_core.parent = hero_heart
+              glass_appear_f = steel_appear_f + 12
+              animate_stop_motion_pop_in(glass_tier, glass_appear_f, duration=6, drop_height=0.6)
 
-          # Build Translucent Aortic Arch & Pulmonary Trunk (Curves with Bevel Depth + Solidify)
-          def create_vascular_trunk(name, points, radius, mat):
-              curve_data = bpy.data.curves.new(name=name, type='CURVE')
-              curve_data.dimensions = '3D'
-              curve_data.bevel_depth = radius
-              curve_data.bevel_resolution = 10
-              spline = curve_data.splines.new('BEZIER')
-              spline.bezier_points.add(len(points) - 1)
-              for idx, pt in enumerate(points):
-                  bp = spline.bezier_points[idx]
-                  bp.co = Vector(pt)
-                  bp.handle_left_type = 'AUTO'
-                  bp.handle_right_type = 'AUTO'
-              obj = bpy.data.objects.new(name, curve_data)
-              bpy.context.collection.objects.link(obj)
-              obj.data.materials.append(mat)
-              obj.parent = hero_heart
-              return obj
-
-          aorta_mat = bpy.data.materials.new(name="AAA_Translucent_Aorta")
-          aorta_mat.use_nodes = True
-          a_bsdf = aorta_mat.node_tree.nodes.get("Principled BSDF")
-          set_bsdf_input(a_bsdf, ['Base Color'], (0.75, 0.06, 0.09, 1.0))
-          set_bsdf_input(a_bsdf, ['Transmission Weight', 'Transmission'], 0.72)
-          set_bsdf_input(a_bsdf, ['Roughness'], 0.14)
-          set_bsdf_input(a_bsdf, ['IOR'], 1.38)
-
-          aorta_arch = create_vascular_trunk(
-              "Aortic_Arch",
-              [(0.05, -0.05, 0.55), (0.12, -0.08, 1.35), (-0.25, 0.05, 1.65), (-0.55, 0.22, 1.15), (-0.52, 0.28, -0.6)],
-              0.24, aorta_mat
-          )
-          pulmonary_trunk = create_vascular_trunk(
-              "Pulmonary_Artery",
-              [(-0.22, -0.18, 0.45), (-0.08, -0.22, 1.05), (0.45, -0.1, 1.18)],
-              0.18, heart_mat
-          )
-          vena_cava = create_vascular_trunk(
-              "Superior_Vena_Cava",
-              [(0.48, 0.08, 0.35), (0.52, 0.1, 1.15), (0.56, 0.12, 1.75)],
-              0.17, heart_mat
-          )
-
-          # Build SA Node, AV Node & Branching Purkinje Electrical Conduction System (Scene 3 & 7 Hero Elements)
-          node_mat = bpy.data.materials.new(name="AAA_SA_Node_Gold")
-          node_mat.use_nodes = True
-          n_nodes = node_mat.node_tree.nodes
-          n_links = node_mat.node_tree.links
-          n_nodes.clear()
-          n_out = n_nodes.new('ShaderNodeOutputMaterial')
-          n_em = n_nodes.new('ShaderNodeEmission')
-          n_em.inputs['Color'].default_value = (1.0, 0.75, 0.15, 1.0)
-          n_em.inputs['Strength'].default_value = 3.5
-          n_links.new(n_em.outputs['Emission'], n_out.inputs['Surface'])
-
-          # Keyframe SA Node dramatic ignition at Frame 895 (Scene 7 Climax)
-          n_em.inputs['Strength'].keyframe_insert(data_path="default_value", frame=1)
-          n_em.inputs['Strength'].default_value = 0.05
-          n_em.inputs['Strength'].keyframe_insert(data_path="default_value", frame=800)
-          n_em.inputs['Strength'].keyframe_insert(data_path="default_value", frame=890)
-          n_em.inputs['Strength'].default_value = 42.0
-          n_em.inputs['Strength'].keyframe_insert(data_path="default_value", frame=900)
-          n_em.inputs['Strength'].default_value = 12.0
-          n_em.inputs['Strength'].keyframe_insert(data_path="default_value", frame=940)
-
-          bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.14, location=(0.38, -0.25, 0.55))
-          sa_node = bpy.context.active_object
-          sa_node.name = "SA_Pacemaker_Node"
-          sa_node.data.materials.append(node_mat)
-          sa_node.parent = hero_heart
-
-          # Purkinje Conduction Nerve Fibers wrapping inside the ventricles
-          for i in range(6):
-              ang = (i / 6.0) * math.pi * 1.4 - 0.7
-              pts = [
-                  (0.38, -0.25, 0.55),
-                  (0.08, -0.22, 0.15),
-                  (0.42 * math.sin(ang), -0.45 * math.cos(ang), -0.35),
-                  (0.65 * math.sin(ang * 1.2), -0.58 * math.cos(ang * 1.2), -0.82)
-              ]
-              create_vascular_trunk(f"Purkinje_Fiber_{i}", pts, 0.024, node_mat)
+          if ext_crane:
+              normalize_and_ground_object(ext_crane, target_height=3.2, target_loc=Vector((1.4, 1.4, 15.2)), ground_bottom=True)
+              ext_crane.parent = hero_tower_root
+              animate_stop_motion_pop_in(ext_crane, 235, duration=10, drop_height=1.5)
 
           # ==============================================================================
-          # 5. AAA PROCEDURAL THORACIC RIBCAGE & STERNUM (With X-Ray Cutaway Shader)
+          # 6. 0% -> 100% TUNED MASS DAMPER (730-TON SEGMENTED GOLDEN SPHERE) ASSEMBLY
           # ==============================================================================
-          def build_aaa_thoracic_ribcage():
-              rib_objs = []
-              # Sternum (Manubrium + Body + Xiphoid Process via BMesh + Bevel + Subsurf)
-              bm = bmesh.new()
-              bmesh.ops.create_cube(bm, size=1.0)
-              bm.verts.ensure_lookup_table()
-              for v in bm.verts:
-                  v.co.x *= 0.42 * (1.0 + 0.25 * v.co.z)
-                  v.co.y *= 0.12
-                  v.co.z *= 2.4
-              st_mesh = bpy.data.meshes.new("Sternum_Mesh")
-              bm.to_mesh(st_mesh)
-              bm.free()
-              sternum = bpy.data.objects.new("Thoracic_Sternum", st_mesh)
-              sternum.location = Vector((0.0, -1.55, 0.25))
-              bpy.context.collection.objects.link(sternum)
-              bev = sternum.modifiers.new("Bevel", 'BEVEL')
-              bev.width = 0.04
+          DAMPER_PIVOT_Z = 14.6
+          DAMPER_CENTER_Z = 12.85
+
+          bpy.ops.object.empty_add(type='PLAIN_AXES', location=(0.0, 0.0, DAMPER_PIVOT_Z))
+          tmd_pendulum_pivot = bpy.context.active_object
+          tmd_pendulum_pivot.name = "TMD_730Ton_Pendulum_Pivot"
+          tmd_pendulum_pivot.parent = hero_tower_root
+
+          SPHERE_R = 0.82
+          NUM_PLATES = 18
+          for p_i in range(NUM_PLATES):
+              frac = (p_i + 0.5) / float(NUM_PLATES)
+              local_z = (frac - 0.5) * (SPHERE_R * 1.92)
+              slice_r = math.sqrt(max(0.02, SPHERE_R ** 2 - local_z ** 2))
+              plate_h = (SPHERE_R * 1.92) / NUM_PLATES * 0.92
+
+              bpy.ops.mesh.primitive_cylinder_add(
+                  vertices=48,
+                  radius=slice_r,
+                  depth=plate_h,
+                  location=(0.0, 0.0, (DAMPER_CENTER_Z - DAMPER_PIVOT_Z) + local_z)
+              )
+              plate = bpy.context.active_object
+              plate.name = f"TMD_Steel_Plate_{p_i:02d}"
+              bev = plate.modifiers.new("Bevel", 'BEVEL')
+              bev.width = 0.008
               bev.segments = 3
-              sub = sternum.modifiers.new("Subsurf", 'SUBSURF')
-              sub.levels = 2
-              sternum.data.materials.append(xray_bone_mat)
-              rib_objs.append(sternum)
+              plate.data.materials.append(mat_gold_tmd)
+              plate.parent = tmd_pendulum_pivot
 
-              # 7 Pairs of Anatomically Curved Ribs wrapping from Spine to Sternum
-              for r_idx in range(7):
-                  z_h = 1.35 - r_idx * 0.42
-                  w_scale = 1.65 + 0.35 * math.sin((r_idx / 6.0) * math.pi)
-                  for side in [-1.0, 1.0]:
-                      pts = [
-                          (side * 0.25, 1.65, z_h + 0.18),
-                          (side * w_scale * 0.85, 0.85, z_h + 0.08),
-                          (side * w_scale, -0.25, z_h - 0.08),
-                          (side * w_scale * 0.65, -1.25, z_h - 0.18),
-                          (side * 0.22, -1.52, z_h - 0.14)
-                      ]
-                      c_data = bpy.data.curves.new(name=f"Rib_{r_idx}_{side}", type='CURVE')
-                      c_data.dimensions = '3D'
-                      c_data.bevel_depth = 0.068
-                      c_data.bevel_resolution = 6
-                      sp = c_data.splines.new('BEZIER')
-                      sp.bezier_points.add(len(pts) - 1)
-                      for p_i, pt in enumerate(pts):
-                          bp = sp.bezier_points[p_i]
-                          bp.co = Vector(pt)
-                          bp.handle_left_type = 'AUTO'
-                          bp.handle_right_type = 'AUTO'
-                      r_obj = bpy.data.objects.new(f"Rib_{r_idx}_{'L' if side<0 else 'R'}", c_data)
-                      bpy.context.collection.objects.link(r_obj)
-                      r_obj.data.materials.append(xray_bone_mat)
-                      rib_objs.append(r_obj)
-              return rib_objs
+              plate_appear_f = 545 + int((p_i / float(NUM_PLATES)) * 95)
+              animate_stop_motion_pop_in(plate, plate_appear_f, duration=6, drop_height=0.75)
 
-          ribcage_parts = build_aaa_thoracic_ribcage()
+          if ext_spheres_proto:
+              tmd_ext_core = ext_spheres_proto.copy()
+              tmd_ext_core.data = ext_spheres_proto.data.copy()
+              tmd_ext_core.location = Vector((0.0, 0.0, DAMPER_CENTER_Z - DAMPER_PIVOT_Z))
+              tmd_ext_core.scale = Vector((0.25, 0.25, 0.25))
+              bpy.context.collection.objects.link(tmd_ext_core)
+              tmd_ext_core.parent = tmd_pendulum_pivot
+              animate_stop_motion_pop_in(tmd_ext_core, 550, duration=8, drop_height=0.5)
 
-          # Import Optional Sketchfab Skull above Thoracic Cage if fetched
-          skull_ref = import_verified_mesh("assets/sketchfab_skull.glb", "Anatomical_Skull_Ref")
-          if skull_ref is not None:
-              normalize_and_center_object(skull_ref, target_size=1.6, target_loc=Vector((0.0, 0.2, 3.1)))
-              skull_ref.data.materials.clear()
-              skull_ref.data.materials.append(xray_bone_mat)
+          for c_i in range(8):
+              c_ang = (c_i / 8.0) * math.pi * 2.0
+              cx = math.cos(c_ang) * 0.48
+              cy = math.sin(c_ang) * 0.48
+              bpy.ops.mesh.primitive_cylinder_add(
+                  vertices=16,
+                  radius=0.028,
+                  depth=1.75,
+                  location=(cx, cy, (DAMPER_CENTER_Z - DAMPER_PIVOT_Z) * 0.5)
+              )
+              cable = bpy.context.active_object
+              cable.name = f"TMD_Suspension_Cable_{c_i}"
+              cable.data.materials.append(mat_dark_gunmetal)
+              cable.parent = tmd_pendulum_pivot
+              animate_stop_motion_pop_in(cable, 642 + c_i, duration=5, drop_height=0.4)
 
-          # ==============================================================================
-          # 6. AAA PROCEDURAL DEFIBRILLATOR PADDLES, GEL PADS & COILED LEADS (Scenes 4-5)
-          # ==============================================================================
-          def build_aaa_defibrillator_paddle(name, target_pos, target_rot):
-              bm = bmesh.new()
-              # Metallic Electrode Base Plate
-              bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=48, radius1=0.58, radius2=0.54, depth=0.12)
-              mesh = bpy.data.meshes.new(f"{name}_Mesh")
-              bm.to_mesh(mesh)
-              bm.free()
-              paddle = bpy.data.objects.new(name, mesh)
-              bpy.context.collection.objects.link(paddle)
-              paddle.data.materials.append(steel_mat)
+          hydraulic_pistons = []
+          for h_i in range(4):
+              h_ang = (h_i / 4.0) * math.pi * 2.0 + (math.pi / 4.0)
+              hx = math.cos(h_ang) * 0.85
+              hy = math.sin(h_ang) * 0.85
+              bpy.ops.mesh.primitive_cylinder_add(
+                  vertices=24,
+                  radius=0.095,
+                  depth=1.1,
+                  location=(hx * 0.55, hy * 0.55, DAMPER_CENTER_Z - 0.85),
+                  rotation=(math.sin(h_ang) * 0.7, -math.cos(h_ang) * 0.7, 0.0)
+              )
+              piston = bpy.context.active_object
+              piston.name = f"Hydraulic_Dissipator_Piston_{h_i}"
+              piston.data.materials.append(mat_thermal_piston)
+              piston.parent = hero_tower_root
+              animate_stop_motion_pop_in(piston, 648 + h_i * 2, duration=6, drop_height=0.5)
+              hydraulic_pistons.append(piston)
 
-              bev = paddle.modifiers.new("Bevel", 'BEVEL')
-              bev.width = 0.018
-              bev.segments = 4
-              sub = paddle.modifiers.new("Subsurf", 'SUBSURF')
-              sub.levels = 2
-              for p in paddle.data.polygons:
-                  p.use_smooth = True
-
-              # Ergonomic Insulated Polymer Handle & Shock Button
-              h_bm = bmesh.new()
-              bmesh.ops.create_cube(h_bm, size=0.6)
-              for v in h_bm.verts:
-                  v.co.x *= 1.15
-                  v.co.y *= 0.45
-                  v.co.z = v.co.z * 0.75 + 0.32
-              h_mesh = bpy.data.meshes.new(f"{name}_Handle_Mesh")
-              h_bm.to_mesh(h_mesh)
-              h_bm.free()
-              handle = bpy.data.objects.new(f"{name}_Handle", h_mesh)
-              bpy.context.collection.objects.link(handle)
-              handle.data.materials.append(polymer_mat)
-              h_sub = handle.modifiers.new("Subsurf", 'SUBSURF')
-              h_sub.levels = 2
-              handle.parent = paddle
-
-              # Glowing Red Charge/Shock Indicator Ring
-              bpy.ops.mesh.primitive_torus_add(major_radius=0.46, minor_radius=0.025, location=(0, 0, 0.07))
-              led_ring = bpy.context.active_object
-              led_ring.name = f"{name}_LED_Ring"
-              led_ring.data.materials.append(plasma_mat)
-              led_ring.parent = paddle
-
-              # Keyframe High-Speed Slam onto Chest in Scene 4 (F376-F420) & Retract in Scene 6 (F665)
-              start_pos = target_pos + Vector((target_pos.x * 1.4, -3.2, 1.5))
-              paddle.location = start_pos
-              paddle.rotation_euler = Euler(target_rot, 'XYZ')
-              paddle.keyframe_insert(data_path="location", frame=1)
-              paddle.keyframe_insert(data_path="location", frame=375)
-
-              # Aggressive Impact Slam at Frame 408
-              paddle.location = target_pos
-              paddle.keyframe_insert(data_path="location", frame=408)
-              # Slight compression recoil into chest tissue
-              paddle.location = target_pos + Vector((0.0, 0.14, 0.0))
-              paddle.keyframe_insert(data_path="location", frame=515)
-              paddle.keyframe_insert(data_path="location", frame=650)
-
-              # Retract paddles after 3,000V discharge
-              paddle.location = start_pos
-              paddle.keyframe_insert(data_path="location", frame=710)
-              return paddle
-
-          paddle_sternum = build_aaa_defibrillator_paddle(
-              "Defib_Paddle_Sternum",
-              Vector((-0.92, -1.62, 0.78)),
-              (math.radians(78), math.radians(-18), math.radians(-22))
-          )
-          paddle_apex = build_aaa_defibrillator_paddle(
-              "Defib_Paddle_Apex",
-              Vector((1.05, -1.48, -0.62)),
-              (math.radians(74), math.radians(24), math.radians(28))
-          )
+          if ext_hydraulic:
+              normalize_and_ground_object(ext_hydraulic, target_height=0.9, target_loc=Vector((0.0, -0.75, DAMPER_CENTER_Z - 0.9)), ground_bottom=False)
+              ext_hydraulic.data.materials.clear()
+              ext_hydraulic.data.materials.append(mat_thermal_piston)
+              ext_hydraulic.parent = hero_tower_root
+              animate_stop_motion_pop_in(ext_hydraulic, 652, duration=6, drop_height=0.4)
 
           # ==============================================================================
-          # 7. 3,000-VOLT BRANCHING ELECTRICAL PLASMA ARCS & BIO-SPARKS (Scene 1, 3, 5)
+          # 7. SECOND COMPARISON SKYSCRAPER (UNPROTECTED TOWER FOR SCENE 1 & SCENE 8)
           # ==============================================================================
-          noise_tex = bpy.data.textures.new("Lightning_Noise_Tex", type='CLOUDS')
-          noise_tex.noise_scale = 0.35
+          bpy.ops.object.empty_add(type='PLAIN_AXES', location=(-4.6, 1.2, 0.0))
+          unprotected_root = bpy.context.active_object
+          unprotected_root.name = "Unprotected_Comparison_Skyscraper"
 
-          lightning_arcs = []
-          for arc_i in range(9):
-              c_data = bpy.data.curves.new(name=f"Plasma_Arc_{arc_i}", type='CURVE')
-              c_data.dimensions = '3D'
-              c_data.bevel_depth = 0.022 if arc_i < 4 else 0.011
-              c_data.bevel_resolution = 4
-              sp = c_data.splines.new('POLY')
-              num_pts = 24
-              sp.points.add(num_pts - 1)
-              p_start = Vector((-0.85, -1.35, 0.72))
-              p_end = Vector((0.95, -1.25, -0.58))
-              for p_i in range(num_pts):
-                  fac = p_i / float(num_pts - 1)
-                  # Arc bows inward directly through the Hero Heart center (0,0,0)
-                  inward_bow = math.sin(fac * math.pi)
-                  pos = p_start.lerp(p_end, fac)
-                  pos.y += inward_bow * 1.35
-                  jitter = Vector((
-                      random.uniform(-0.28, 0.28) * inward_bow,
-                      random.uniform(-0.22, 0.22) * inward_bow,
-                      random.uniform(-0.28, 0.28) * inward_bow
-                  ))
-                  pt = pos + jitter
-                  sp.points[p_i].co = (pt.x, pt.y, pt.z, 1.0)
-              arc_obj = bpy.data.objects.new(f"Plasma_Arc_{arc_i}", c_data)
-              bpy.context.collection.objects.link(arc_obj)
-              arc_obj.data.materials.append(plasma_mat)
-              lightning_arcs.append(arc_obj)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-4.6, 1.2, 7.8))
+          unprot_tower = bpy.context.active_object
+          unprot_tower.name = "Unprotected_Tower_Mesh"
+          unprot_tower.scale = Vector((2.3, 2.3, 15.0))
+          bpy.ops.object.mode_set(mode='EDIT')
+          bpy.ops.mesh.subdivide(number_cuts=18)
+          bpy.ops.object.mode_set(mode='OBJECT')
+          unprot_tower.data.materials.append(mat_crimson_steel)
+          unprot_tower.parent = unprotected_root
+
+          bend_mod = unprot_tower.modifiers.new(name="Seismic_Whip_Bend", type='SIMPLE_DEFORM')
+          bend_mod.deform_method = 'BEND'
+          bend_mod.deform_axis = 'Y'
+          bend_mod.angle = 0.0
 
           # ==============================================================================
-          # 8. PROCEDURAL DEFORMATIONS & PYTHON MATH DRIVERS (V-Fib -> Flatline -> Sinus)
+          # 8. COUPLED HARMONIC OSCILLATOR PHYSICS DRIVERS (SEISMIC SWAY vs. COUNTER-SWING)
           # ==============================================================================
-          # Add SimpleDeform & Wave Modifiers driven by frame math to simulate V-Fib quiver vs Sinus beat
-          wave_mod = hero_heart.modifiers.new(name="Cardiac_Contraction_Wave", type='WAVE')
-          wave_mod.use_normal = True
-          wave_mod.height = 0.06
-          wave_mod.width = 0.65
-          wave_mod.narrowness = 1.8
-
-          # Keyframe exact physiological states on Wave Height & Object Scale
           for f in range(1, 1081, 2):
-              if f <= 510:
-                  # Scene 1-4: Rapid, erratic, uncoordinated Ventricular Fibrillation (V-Fib) quiver
-                  s_x = 1.0 + 0.045 * math.sin(f * 1.7) + 0.025 * math.cos(f * 2.9)
-                  s_y = 1.0 - 0.040 * math.sin(f * 1.9) + 0.020 * math.sin(f * 3.3)
-                  s_z = 1.0 + 0.035 * math.cos(f * 2.1)
-                  w_h = 0.065 * math.sin(f * 1.4)
-              elif f <= 660:
-                  # Scene 5: 3,000-Volt Tetanic Contraction Clamp (Speed-Ramped Climax)
-                  clamp = math.exp(-((f - 520) / 45.0) ** 2) if f >= 515 else 0.0
-                  s_x = 1.0 - 0.14 * clamp + 0.015 * math.sin(f * 4.0)
-                  s_y = 1.0 - 0.14 * clamp
-                  s_z = 1.0 + 0.08 * clamp
-                  w_h = 0.02 * clamp
-              elif f <= 795:
-                  # Scene 6: Cellular Depolarization Relaxation Wave
-                  relax = (f - 660) / 135.0
-                  s_x = 0.94 + 0.06 * relax
-                  s_y = 0.94 + 0.06 * relax
-                  s_z = 1.0
-                  w_h = 0.01 * (1.0 - relax)
-              elif f <= 895:
-                  # Scene 7: The 1.5-Second Flatline (Complete Stillness!)
-                  s_x, s_y, s_z, w_h = 1.0, 1.0, 1.0, 0.0
+              if f <= 105:
+                  unprot_bend = math.radians(22.0) * math.sin(f * 0.42)
+                  hero_sway = math.radians(6.5) * math.sin(f * 0.42)
+                  pendulum_swing = 0.0
+              elif f <= 675:
+                  unprot_bend = 0.0
+                  hero_sway = 0.0
+                  pendulum_swing = 0.0
+              elif f <= 945:
+                  env = min(1.0, (f - 675) / 25.0)
+                  wave_phase = (f - 675) * 0.22
+                  unprot_bend = math.radians(24.0) * math.sin(wave_phase) * env
+                  hero_sway = math.radians(2.8) * math.sin(wave_phase) * env
+                  pendulum_swing = -math.radians(26.5) * math.cos(wave_phase) * env
               else:
-                  # Scene 8: Powerful, Synchronized Sinus Rhythm Lub-Dub Contractions (60 BPM)
-                  cycle = ((f - 905) % 30) / 30.0
-                  systole = math.exp(-((cycle - 0.15) ** 2) / 0.008) - 0.35 * math.exp(-((cycle - 0.38) ** 2) / 0.012)
-                  s_x = 1.0 - 0.13 * systole
-                  s_y = 1.0 - 0.13 * systole
-                  s_z = 1.0 + 0.09 * systole
-                  w_h = 0.075 * systole
+                  wave_phase = (f - 945) * 0.28
+                  unprot_bend = math.radians(25.0) * math.sin(wave_phase)
+                  hero_sway = math.radians(1.4) * math.sin(wave_phase)
+                  pendulum_swing = -math.radians(18.0) * math.cos(wave_phase)
 
-              hero_heart.scale = Vector((s_x, s_y, s_z))
-              hero_heart.keyframe_insert(data_path="scale", frame=f)
-              wave_mod.height = w_h
-              wave_mod.keyframe_insert(data_path="height", frame=f)
+              bend_mod.angle = unprot_bend
+              bend_mod.keyframe_insert(data_path="angle", frame=f)
+
+              hero_tower_root.rotation_euler = Euler((0.0, hero_sway, 0.0), 'XYZ')
+              hero_tower_root.keyframe_insert(data_path="rotation_euler", frame=f)
+
+              tmd_pendulum_pivot.rotation_euler = Euler((0.0, pendulum_swing, 0.0), 'XYZ')
+              tmd_pendulum_pivot.keyframe_insert(data_path="rotation_euler", frame=f)
+
+              piston_comp = 1.0 + 0.22 * math.sin((f - 675) * 0.22) if f >= 675 else 1.0
+              for p_idx, p_obj in enumerate(hydraulic_pistons):
+                  sign = 1.0 if (p_idx % 2 == 0) else -1.0
+                  p_obj.scale.z = 1.0 + sign * (piston_comp - 1.0)
+                  p_obj.keyframe_insert(data_path="scale", frame=f)
 
           # ==============================================================================
-          # 9. DYNAMIC PARTICLE STREAM: OXYGENATED RED BLOOD CELLS & BIO-IONS
+          # 9. DYNAMIC WELDING SPARKS & SEISMIC ENERGY PARTICLES
           # ==============================================================================
-          # Build Biconcave Erythrocyte (Red Blood Cell) Instance Mesh via BMesh
-          rbc_bm = bmesh.new()
-          bmesh.ops.create_uvsphere(rbc_bm, u_segments=24, v_segments=16, radius=0.075)
-          for v in rbc_bm.verts:
-              r2 = v.co.x ** 2 + v.co.y ** 2
-              # Classic biconcave disc profile
-              v.co.z *= (0.28 + 0.72 * (r2 / (0.075 ** 2))) * 0.55
-          rbc_mesh = bpy.data.meshes.new("Erythrocyte_Mesh")
-          rbc_bm.to_mesh(rbc_mesh)
-          rbc_bm.free()
-          rbc_proto = bpy.data.objects.new("Erythrocyte_Proto", rbc_mesh)
-          rbc_proto.location = Vector((0, 0, -50)) # Hidden offscreen
-          bpy.context.collection.objects.link(rbc_proto)
+          bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.045, location=(0, 0, -50))
+          spark_proto = bpy.context.active_object
+          spark_proto.name = "Welding_Spark_Proto"
+          mat_spark = make_vivid_pbr_material("AAA_Spark_Emissive", (1.0, 0.65, 0.1, 1.0), emission_col=(1.0, 0.55, 0.05, 1.0), emission_str=35.0)
+          spark_proto.data.materials.append(mat_spark)
 
-          rbc_mat = bpy.data.materials.new(name="AAA_RBC_Shader")
-          rbc_mat.use_nodes = True
-          r_bsdf = rbc_mat.node_tree.nodes.get("Principled BSDF")
-          set_bsdf_input(r_bsdf, ['Base Color'], (0.85, 0.02, 0.04, 1.0))
-          set_bsdf_input(r_bsdf, ['Subsurface Weight', 'Subsurface'], 0.8)
-          set_bsdf_input(r_bsdf, ['Roughness'], 0.2)
-          set_bsdf_input(r_bsdf, ['Emission Color'], (1.0, 0.08, 0.12, 1.0))
-          set_bsdf_input(r_bsdf, ['Emission Strength'], 1.4)
-          rbc_proto.data.materials.append(rbc_mat)
+          bpy.ops.mesh.primitive_circle_add(vertices=32, radius=1.45, fill_type='NGON', location=(0.0, 0.0, 0.5))
+          spark_emitter = bpy.context.active_object
+          spark_emitter.name = "Construction_Welding_Spark_Emitter"
+          spark_emitter.parent = laser_ring
 
-          # Create Particle Emitter inside Aortic Root for Scene 8 Blood Surge & Scene 1-7 Bio-Ions
-          bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.22, location=(0.05, -0.05, 0.65))
-          emitter = bpy.context.active_object
-          emitter.name = "Aortic_Blood_Emitter"
-          emitter.hide_render = True
-          ps_mod = emitter.modifiers.new(name="RBC_Stream", type='PARTICLE_SYSTEM')
+          ps_mod = spark_emitter.modifiers.new(name="Construction_Sparks", type='PARTICLE_SYSTEM')
           pset = ps_mod.particle_system.settings
-          pset.count = 320
-          pset.frame_start = 1
-          pset.frame_end = 1080
-          pset.lifetime = 120
-          pset.emit_from = 'VOLUME'
-          pset.physics_type = 'NEWTON'
-          pset.normal_factor = 1.6
-          pset.object_align_factor = (0.0, 0.2, 2.8)
-          pset.effector_weights.gravity = -0.15
+          pset.count = 350
+          pset.frame_start = 110
+          pset.frame_end = 670
+          pset.lifetime = 28
+          pset.emit_from = 'FACE'
+          pset.normal_factor = 2.4
+          pset.factor_random = 1.8
+          pset.effector_weights.gravity = 0.6
           pset.render_type = 'OBJECT'
-          pset.instance_object = rbc_proto
-          pset.particle_size = 0.85
-          pset.size_random = 0.35
+          pset.instance_object = spark_proto
+          pset.particle_size = 0.75
+          pset.size_random = 0.45
 
           # ==============================================================================
-          # 10. AAA LIGHTING: POLY HAVEN HDRI + 3-POINT LIGHTING + VOLUMETRIC ATMOSPHERE
+          # 10. ANTI-WASHED-OUT LIGHTING: POLY HAVEN HDRI (0.75) + DIRECTIONAL 3-POINT RIG
           # ==============================================================================
-          world = bpy.data.worlds.new("Medical_Studio_World")
+          world = bpy.data.worlds.new("Architectural_Sky_World")
           scene.world = world
           world.use_nodes = True
           w_nodes = world.node_tree.nodes
@@ -1026,70 +933,54 @@ jobs:
 
           w_out = w_nodes.new('ShaderNodeOutputWorld')
           w_bg = w_nodes.new('ShaderNodeBackground')
-          w_bg.inputs['Strength'].default_value = 0.55
+          w_bg.inputs['Strength'].default_value = 0.75
 
-          hdr_path = os.path.abspath("assets/studio.hdr")
+          hdr_path = os.path.abspath("assets/sky_studio.hdr")
           if os.path.exists(hdr_path):
               env_tex = w_nodes.new('ShaderNodeTexEnvironment')
               env_tex.image = bpy.data.images.load(hdr_path)
-              w_links.new(env_tex.outputs['Color'], w_bg.inputs['Color'])
+              hsv_w = w_nodes.new('ShaderNodeHueSaturation')
+              hsv_w.inputs['Saturation'].default_value = 1.22
+              w_links.new(env_tex.outputs['Color'], hsv_w.inputs['Color'])
+              w_links.new(hsv_w.outputs['Color'], w_bg.inputs['Color'])
           else:
-              w_bg.inputs['Color'].default_value = (0.02, 0.05, 0.09, 1.0)
-
-          # Subtle Volumetric Haze for Dramatic Rim Light God-Rays
-          w_vol = w_nodes.new('ShaderNodeVolumeScatter')
-          w_vol.inputs['Color'].default_value = (0.45, 0.75, 1.0, 1.0)
-          w_vol.inputs['Density'].default_value = 0.012
-          w_vol.inputs['Anisotropy'].default_value = 0.65
+              w_bg.inputs['Color'].default_value = (0.04, 0.10, 0.22, 1.0)
 
           w_links.new(w_bg.outputs['Background'], w_out.inputs['Surface'])
-          w_links.new(w_vol.outputs['Volume'], w_out.inputs['Volume'])
 
-          def add_studio_light(name, l_type, loc, rot_deg, energy, color, size=1.5):
+          def add_directional_light(name, l_type, loc, rot_deg, energy, color, size=2.0):
               l_data = bpy.data.lights.new(name=name, type=l_type)
               l_data.energy = energy
               l_data.color = color
               if l_type == 'AREA':
                   l_data.size = size
+              elif l_type == 'SUN':
+                  l_data.angle = math.radians(1.5)
               l_obj = bpy.data.objects.new(name=name, object_data=l_data)
               l_obj.location = Vector(loc)
               l_obj.rotation_euler = Euler([math.radians(a) for a in rot_deg], 'XYZ')
               bpy.context.collection.objects.link(l_obj)
               return l_obj
 
-          # 1. Clinical Key Light (Warm-White Specular Highlights on Wet Myocardium)
-          key_light = add_studio_light("Studio_Key_Light", 'AREA', (2.8, -3.4, 2.6), (55, 0, 38), 220.0, (1.0, 0.96, 0.92), size=2.2)
-          # 2. Cool Cyan Medical Fill Light
-          fill_light = add_studio_light("Studio_Fill_Light", 'AREA', (-3.2, -2.5, 0.8), (75, 0, -48), 95.0, (0.35, 0.72, 1.0), size=2.8)
-          # 3. High-Contrast Back Rim Light (Separates Heart & Translucent Aorta from Dark Background)
-          rim_light = add_studio_light("Studio_Rim_Light", 'AREA', (0.0, 3.2, 2.2), (-125, 0, 0), 340.0, (0.4, 0.85, 1.0), size=2.0)
-
-          # Keyframe Dramatic Strobe Flash on Key Light during Scene 5 (3,000V Discharge)
-          key_light.data.keyframe_insert(data_path="energy", frame=505)
-          key_light.data.energy = 850.0
-          key_light.data.keyframe_insert(data_path="energy", frame=518)
-          key_light.data.energy = 220.0
-          key_light.data.keyframe_insert(data_path="energy", frame=640)
-          # Dim during Scene 7 Flatline Suspense
-          key_light.data.energy = 45.0
-          key_light.data.keyframe_insert(data_path="energy", frame=810)
-          key_light.data.energy = 260.0
-          key_light.data.keyframe_insert(data_path="energy", frame=905)
+          sun_key = add_directional_light("Architectural_Sun_Key", 'SUN', (12.0, -15.0, 25.0), (48, 12, 35), 4.2, (1.0, 0.94, 0.84))
+          sky_fill = add_directional_light("Cobalt_Sky_Fill", 'AREA', (-9.5, -8.5, 11.0), (65, 0, -42), 380.0, (0.35, 0.68, 1.0), size=6.0)
+          rim_light = add_directional_light("Sharp_Silhouette_Rim", 'AREA', (0.0, 11.0, 14.5), (-130, 0, 0), 720.0, (1.0, 0.78, 0.45), size=4.5)
+          vault_light = add_directional_light("TMD_Vault_Key", 'AREA', (1.8, -2.4, 14.2), (55, 0, 35), 185.0, (1.0, 0.92, 0.78), size=1.8)
 
           # ==============================================================================
-          # 11. HIGH-BUDGET DIRECTING: 8-SCENE CAMERA RIG, RACK FOCUS, SPEED-RAMPS & SHAKE
+          # 11. PRO DIRECTING: 8-SCENE CAMERA RIG, RACK FOCUS, SPEED-RAMPING & SHAKE
           # ==============================================================================
-          bpy.ops.object.empty_add(type='PLAIN_AXES', location=(0.0, 0.0, 0.0))
+          bpy.ops.object.empty_add(type='PLAIN_AXES', location=(0.0, 0.0, 8.0))
           cam_target = bpy.context.active_object
           cam_target.name = "Camera_Focus_Target"
 
-          cam_data = bpy.data.cameras.new(name="Hero_Cinema_Cam")
-          cam_data.lens = 50.0
+          cam_data = bpy.data.cameras.new(name="Cinema_Hero_Cam")
+          cam_data.lens = 45.0
           cam_data.dof.use_dof = True
           cam_data.dof.focus_object = cam_target
-          cam_data.dof.aperture_fstop = 2.4
+          cam_data.dof.aperture_fstop = 2.8
 
-          cam_obj = bpy.data.objects.new("Hero_Cinema_Cam", cam_data)
+          cam_obj = bpy.data.objects.new("Cinema_Hero_Cam", cam_data)
           bpy.context.collection.objects.link(cam_obj)
           scene.camera = cam_obj
 
@@ -1098,7 +989,7 @@ jobs:
           track_c.track_axis = 'TRACK_NEGATIVE_Z'
           track_c.up_axis = 'UP_Y'
 
-          def keyframe_shot(frame, cam_pos, target_pos, lens=50.0, fstop=2.4):
+          def keyframe_shot(frame, cam_pos, target_pos, lens=45.0, fstop=2.8):
               cam_obj.location = Vector(cam_pos)
               cam_obj.keyframe_insert(data_path="location", frame=frame)
               cam_target.location = Vector(target_pos)
@@ -1108,73 +999,64 @@ jobs:
               cam_data.dof.aperture_fstop = fstop
               cam_data.dof.keyframe_insert(data_path="aperture_fstop", frame=frame)
 
-          # SCENE 1 (F1 - F105): 0-3s Visual Hook — Extreme Macro inside Chest on V-Fib Spasm
-          keyframe_shot(1,   (0.15, -2.15, 0.10), (0.0, -0.25, 0.05), lens=68.0, fstop=1.8)
-          keyframe_shot(92,  (0.05, -1.65, 0.02), (0.0, -0.15, 0.00), lens=72.0, fstop=1.8)
-          # WHIP-PAN UP Transition into Scene 2 (F93 - F112)
-          keyframe_shot(105, (-1.85, -3.10, 1.15), (0.0, -0.40, 0.25), lens=42.0, fstop=2.8)
+          # SCENE 1 (F1 - F105): 0-3s Visual Hook — Extreme Low-Angle Looking Up at Whipping Unprotected Skyscraper
+          keyframe_shot(1,   (-4.6, -5.2, 1.4), (-4.6, 1.2, 12.5), lens=28.0, fstop=2.4)
+          keyframe_shot(92,  (-4.2, -4.4, 2.2), (-4.6, 1.2, 13.8), lens=32.0, fstop=2.4)
+          keyframe_shot(106, (4.2, -4.8, 2.4),  (0.0, 0.0, 0.2),   lens=42.0, fstop=2.2)
 
-          # SCENE 2 (F106 - F240): Signature X-Ray Cutaway Reveal + Rack Focus from Sternum to Heart
-          keyframe_shot(140, (-1.40, -4.40, 0.65), (0.0, -1.45, 0.20), lens=38.0, fstop=2.0) # Focus on sternum
-          keyframe_shot(225, (1.35, -4.10, 0.45),  (0.0, 0.0, 0.05),   lens=45.0, fstop=2.2) # Rack focus to heart
+          # SCENE 2 (F106 - F255): 0% -> 40% Foundation Piles & Boolean Laser Core Slice
+          keyframe_shot(185, (-4.5, -4.6, 2.8), (0.0, 0.0, 1.2),   lens=45.0, fstop=2.2)
+          keyframe_shot(250, (-5.2, -5.5, 6.2), (0.0, 0.0, 4.8),   lens=40.0, fstop=2.6)
 
-          # ZOOM-THROUGH Transition into Scene 3 (F226 - F248): Macro Nodal Storm
-          keyframe_shot(242, (0.65, -1.75, 0.62),  (0.35, -0.22, 0.52), lens=80.0, fstop=1.6)
-          keyframe_shot(362, (0.35, -1.55, -0.25), (0.05, -0.20, -0.15), lens=85.0, fstop=1.6)
+          # SCENE 3 (F256 - F420): 40% -> 100% Outrigger Mega-Frame & Glass Assembly
+          keyframe_shot(258, (5.4, -5.8, 5.5),  (0.0, 0.0, 5.2),   lens=38.0, fstop=2.8)
+          keyframe_shot(385, (4.8, -5.2, 14.5), (0.0, 0.0, 13.5),  lens=42.0, fstop=2.6)
+          keyframe_shot(415, (3.6, -4.2, 15.2), (0.0, 0.0, 13.2),  lens=45.0, fstop=2.4)
 
-          # WHIP-PAN RIGHT Transition into Scene 4 (F363 - F382): High-Voltage Paddle Slam
-          keyframe_shot(380, (-2.60, -4.60, 1.40), (-0.45, -1.10, 0.25), lens=35.0, fstop=3.2)
-          keyframe_shot(412, (-1.10, -3.85, 0.35), (0.0, -0.85, 0.10),   lens=42.0, fstop=2.8) # Paddle slam impact!
-          keyframe_shot(500, (0.0, -3.50, 0.20),   (0.0, -0.60, 0.05),   lens=46.0, fstop=2.6)
+          # SCENE 4 (F421 - F540): Signature X-Ray Cutaway Reveal of 88th-Floor Damper Chamber
+          keyframe_shot(425, (-3.4, -3.8, 13.6), (0.0, 0.0, 12.9), lens=48.0, fstop=2.2)
+          keyframe_shot(530, (2.8, -3.2, 13.4),  (0.0, 0.0, 12.9), lens=52.0, fstop=2.0)
 
-          # SCENE 5 (F511 - F660): 3,000-VOLT DISCHARGE CLIMAX (Speed-Ramped Bullet-Time 180° Arc Orbit)
-          keyframe_shot(515, (-2.10, -2.85, 0.55), (0.0, -0.35, 0.05), lens=40.0, fstop=2.4)
-          keyframe_shot(585, (0.0, -2.55, -0.45),  (0.0, -0.35, 0.00), lens=44.0, fstop=2.2)
-          keyframe_shot(652, (2.15, -2.80, 0.60),  (0.0, -0.35, 0.05), lens=40.0, fstop=2.4)
+          # SCENE 5 (F541 - F675): 0% -> 100% Tuned Mass Damper (730-Ton Golden Sphere) Layer-by-Layer Build
+          keyframe_shot(545, (1.65, -2.15, 12.35), (0.0, 0.0, 12.85), lens=55.0, fstop=1.8)
+          keyframe_shot(665, (-1.75, -2.25, 13.15), (0.0, 0.0, 12.85), lens=50.0, fstop=2.0)
 
-          # FLASH ZOOM-IN Transition into Scene 6 (F661 - F795): Cellular Depolarization Wave
-          keyframe_shot(668, (0.85, -1.85, -0.15), (0.0, -0.20, -0.10), lens=65.0, fstop=2.0)
-          keyframe_shot(785, (-0.75, -2.45, 0.35), (0.0, -0.10, 0.10),  lens=55.0, fstop=2.2)
+          # SCENE 6 (F676 - F810): Speed-Ramped Climax — 9.0 Seismic Impact & 180° Counter-Swing
+          keyframe_shot(680, (0.0, -2.65, 12.60),  (0.0, 0.0, 12.85), lens=44.0, fstop=2.2)
+          keyframe_shot(745, (1.85, -2.35, 12.20), (0.0, 0.0, 12.85), lens=48.0, fstop=2.0)
+          keyframe_shot(805, (-1.85, -2.35, 13.30), (0.0, 0.0, 12.85), lens=48.0, fstop=2.0)
 
-          # SCENE 7 (F796 - F930): The 1.5-Second Flatline Suspense -> SA Node Golden Spark at F895
-          keyframe_shot(805, (0.45, -2.65, 0.45), (0.20, -0.15, 0.30), lens=58.0, fstop=2.0)
-          keyframe_shot(890, (0.42, -1.68, 0.56), (0.38, -0.25, 0.55), lens=88.0, fstop=1.4) # Tight DOF on SA Node!
-          keyframe_shot(925, (0.20, -2.35, 0.35), (0.10, -0.10, 0.25), lens=52.0, fstop=2.2)
+          # SCENE 7 (F811 - F945): Macro Hydraulic Bumper Compression & 1,200F Thermal Glow
+          keyframe_shot(815, (1.15, -1.55, 11.85), (0.25, -0.25, 12.05), lens=72.0, fstop=1.6)
+          keyframe_shot(935, (-1.15, -1.65, 11.95), (-0.25, -0.25, 12.05), lens=68.0, fstop=1.8)
 
-          # SCENE 8 (F931 - F1080): Sinus Rhythm Restored — Heroic Crane Up following Blood Surge in Aorta
-          keyframe_shot(938,  (-0.35, -3.20, -0.35), (0.0, 0.0, 0.05),  lens=45.0, fstop=2.4)
-          keyframe_shot(1015, (0.25, -2.75, 1.05),   (-0.10, 0.0, 1.15), lens=50.0, fstop=2.2)
-          keyframe_shot(1080, (0.0, -3.60, 1.35),    (0.0, 0.0, 0.65),   lens=42.0, fstop=2.6)
+          # SCENE 8 (F946 - F1080): Side-by-Side Finale (Unprotected Whipping Left vs. TMD Stabilized Right)
+          keyframe_shot(952,  (-2.2, -13.5, 8.5),  (-2.1, 0.5, 9.2),  lens=34.0, fstop=3.5)
+          keyframe_shot(1080, (-2.2, -15.8, 10.5), (-2.1, 0.5, 9.5),  lens=32.0, fstop=4.0)
 
-          # Apply Aggressive Bezier Speed-Ramping + Procedural Camera Shake on Impact Moments
           if cam_obj.animation_data and cam_obj.animation_data.action:
               action = cam_obj.animation_data.action
-              fcurves = getattr(action, "fcurves", [])
-              for fc in fcurves:
+              for fc in getattr(action, "fcurves", []):
                   for kp in fc.keyframe_points:
                       kp.interpolation = 'BEZIER'
                       kp.handle_left_type = 'AUTO_CLAMPED'
                       kp.handle_right_type = 'AUTO_CLAMPED'
 
-          # Add Subtle Impact Camera Shake on Scene 1 V-Fib, Scene 4 Paddle Slam (F408-F425) & Scene 5 Shock (F512-F545)
-          for shock_f in list(range(1, 90, 3)) + list(range(408, 430, 2)) + list(range(512, 555, 2)):
-              scene.frame_set(shock_f)
-              amp = 0.045 if shock_f >= 512 else (0.032 if shock_f >= 408 else 0.015)
+          for sh_f in list(range(1, 90, 2)) + list(range(640, 665, 3)) + list(range(676, 740, 2)):
+              scene.frame_set(sh_f)
+              amp = 0.075 if sh_f >= 676 else (0.035 if sh_f >= 640 else 0.065)
               cam_obj.location += Vector((
-                  math.sin(shock_f * 2.7) * amp,
-                  math.cos(shock_f * 3.1) * amp * 0.5,
-                  math.sin(shock_f * 3.9) * amp
+                  math.sin(sh_f * 2.9) * amp,
+                  math.cos(sh_f * 3.4) * amp * 0.6,
+                  math.sin(sh_f * 4.1) * amp
               ))
-              cam_obj.keyframe_insert(data_path="location", frame=shock_f)
+              cam_obj.keyframe_insert(data_path="location", frame=sh_f)
 
           # ==============================================================================
-          # 12. BLENDER COMPOSITOR: GLARE (FOG GLOW), LENS DISTORTION & SOFT VIGNETTE
+          # 12. BLENDER COMPOSITOR: COLOR BALANCE (RICH SATURATION), GLARE, LENS & VIGNETTE
           # ==============================================================================
           scene.use_nodes = True
-          if hasattr(scene, "compositing_node_group") and scene.compositing_node_group is not None:
-              c_tree = scene.compositing_node_group
-          else:
-              c_tree = scene.node_tree
+          c_tree = getattr(scene, "compositing_node_group", None) or scene.node_tree
 
           if c_tree is not None:
               c_nodes = c_tree.nodes
@@ -1184,45 +1066,45 @@ jobs:
               rl = c_nodes.new('CompositorNodeRLayers')
               comp = c_nodes.new('CompositorNodeComposite')
 
-              # 1. Glare (Fog Glow, Threshold 1.2)
+              hsv_comp = c_nodes.new('CompositorNodeHueSat')
+              if 'Saturation' in hsv_comp.inputs:
+                  hsv_comp.inputs['Saturation'].default_value = 1.18
+              if 'Value' in hsv_comp.inputs:
+                  hsv_comp.inputs['Value'].default_value = 1.04
+
               glare = c_nodes.new('CompositorNodeGlare')
               if hasattr(glare, 'glare_type'):
                   glare.glare_type = 'FOG_GLOW'
               if hasattr(glare, 'threshold'):
                   glare.threshold = 1.2
-              if hasattr(glare, 'size'):
-                  glare.size = 7
               if 'Threshold' in glare.inputs:
                   glare.inputs['Threshold'].default_value = 1.2
 
-              # 2. Lens Distortion (Chromatic Dispersion 0.005)
               lens_d = c_nodes.new('CompositorNodeLensdist')
               if 'Dispersion' in lens_d.inputs:
                   lens_d.inputs['Dispersion'].default_value = 0.005
               if 'Distort' in lens_d.inputs:
-                  lens_d.inputs['Distort'].default_value = -0.008
+                  lens_d.inputs['Distort'].default_value = -0.006
 
-              # 3. Soft Vignette (Ellipse Mask + Blur + Multiply)
               ellipse = c_nodes.new('CompositorNodeEllipseMask')
-              ellipse.width = 0.88
-              ellipse.height = 0.88
+              ellipse.width = 0.90
+              ellipse.height = 0.90
               blur = c_nodes.new('CompositorNodeBlur')
               blur.use_relative = True
-              blur.factor_x = 18.0
-              blur.factor_y = 18.0
-
+              blur.factor_x = 16.0
+              blur.factor_y = 16.0
               vig_mix = c_nodes.new('CompositorNodeMixRGB')
               vig_mix.blend_type = 'MULTIPLY'
-              vig_mix.inputs[0].default_value = 0.42
+              vig_mix.inputs[0].default_value = 0.35
 
-              c_links.new(rl.outputs['Image'], glare.inputs['Image'])
+              c_links.new(rl.outputs['Image'], hsv_comp.inputs['Image'])
+              c_links.new(hsv_comp.outputs['Image'], glare.inputs['Image'])
               c_links.new(glare.outputs['Image'], lens_d.inputs['Image'])
               c_links.new(lens_d.outputs['Image'], vig_mix.inputs[1])
               c_links.new(ellipse.outputs['Mask'], blur.inputs['Image'])
               c_links.new(blur.outputs['Image'], vig_mix.inputs[2])
               c_links.new(vig_mix.outputs['Image'], comp.inputs['Image'])
 
-          # Pack all external HDRIs & textures into project.blend
           try:
               bpy.ops.file.pack_all()
           except Exception as e:
@@ -1230,7 +1112,7 @@ jobs:
 
           output_blend = os.path.abspath("project.blend")
           bpy.ops.wm.save_as_mainfile(filepath=output_blend, compress=True)
-          print(f"SUCCESS: Packed AAA medical scene saved to {output_blend}")
+          print(f"SUCCESS: Vivid 0-100% Skyscraper TMD scene packed and saved to {output_blend}")
           EOF
           
           $HOME/blender/blender -b -P scene.py
@@ -1283,10 +1165,26 @@ jobs:
           - { id: "26", start: 1001, end: 1040 }
           - { id: "27", start: 1041, end: 1080 }
     steps:
-      - name: Install Headless Blender Dependencies
+      - name: Install Headless Blender Dependencies (Ubuntu 24.04 / 26.04 Resolute Compatible)
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl xz-utils libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1-mesa-glx libkbcommon0 libsm6
+          sudo apt-get install -y \
+            curl \
+            xz-utils \
+            libxi6 \
+            libxxf86vm1 \
+            libxfixes3 \
+            libxrender1 \
+            libgl1 \
+            libglx-mesa0 \
+            libegl1 \
+            libglu1-mesa \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libsm6 \
+            libice6 \
+            libxext6 \
+            libx11-6
 
       - name: Download & Extract Headless Blender
         run: |
@@ -1350,7 +1248,6 @@ jobs:
           COUNT=$(ls -1 all_frames/frame_*.png 2>/dev/null | wc -l)
           echo "Total rendered PNG frames collected: $COUNT / 1080"
           
-          # Ensure strict sequential continuity for FFmpeg image2 demuxer
           LAST_VALID=""
           for i in $(seq -f "%04g" 1 1080); do
             FILE="all_frames/frame_${i}.png"
