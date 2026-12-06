@@ -77,18 +77,18 @@ jobs:
           echo "1. Downloading Verified Poly Haven Clear Sky Architectural HDRI..."
           curl -L --retry 5 -o assets/sky_studio.hdr "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/syferfontein_18d_clear_puresky_1k.hdr"
           
-          echo "2. Downloading Verified Khronos Metallic-Roughness Spheres GLB (GitHub Direct)..."
+          echo "2. Downloading Verified Khronos Metallic-Roughness Spheres GLB (GitHub Direct, 10.7MB)..."
           curl -L --retry 5 -o assets/metal_spheres.glb "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/MetalRoughSpheres/glTF-Binary/MetalRoughSpheres.glb"
           
-          echo "3. Downloading Verified Khronos Structural Box Module GLB (GitHub Direct)..."
-          curl -L --retry 5 -o assets/structural_box.glb "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/BoxInterleaved/glTF-Binary/BoxInterleaved.glb"
+          echo "3. Downloading Verified Khronos Mechanical Assembly GLB (GitHub Direct, ~4.1MB)..."
+          curl -L --retry 5 -o assets/structural_box.glb "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/ReciprocatingSaw/glTF-Binary/ReciprocatingSaw.glb"
           
           fetch_sketchfab() {
-            local UID=$1
+            local MODEL_UID=$1
             local OUT_NAME=$2
             if [ -n "$SKETCHFAB_API_TOKEN" ]; then
-              echo "Fetching Sketchfab UID: $UID ($OUT_NAME)..."
-              API_RES=$(curl -s -H "Authorization: Token $SKETCHFAB_API_TOKEN" "https://api.sketchfab.com/v3/models/${UID}/download")
+              echo "Fetching Sketchfab MODEL_UID: $MODEL_UID ($OUT_NAME)..."
+              API_RES=$(curl -s -H "Authorization: Token $SKETCHFAB_API_TOKEN" "https://api.sketchfab.com/v3/models/${MODEL_UID}/download")
               GLB_URL=$(echo "$API_RES" | jq -r '.glb.url // empty')
               GLTF_URL=$(echo "$API_RES" | jq -r '.gltf.url // empty')
               if [ -n "$GLB_URL" ] && [ "$GLB_URL" != "null" ]; then
