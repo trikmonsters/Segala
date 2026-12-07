@@ -26,8 +26,8 @@ jobs:
       - name: Generate Blender Scene Script (scene.py)
         run: |
           cat << 'EOF' > scene.py
+          import os
           import bpy
-          import bmesh
           import math
           import random
           from mathutils import Vector
@@ -90,7 +90,6 @@ jobs:
               if emission:
                   bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
                   bsdf.inputs["Emission Strength"].default_value = emit_str
-              # Subtle procedural micro-bump for AAA realism
               noise = nodes.new("ShaderNodeTexNoise")
               noise.inputs["Scale"].default_value = 35.0
               noise.inputs["Detail"].default_value = 6.0
@@ -141,7 +140,6 @@ jobs:
           slinks.new(s_xray_mix.outputs["Shader"], s_master_mix.inputs[2])
           slinks.new(s_master_mix.outputs["Shader"], s_out.inputs["Surface"])
 
-          # Animate Cutaway Factor
           for fr, val in [(1, 0.0), (110, 0.0), (160, 0.92), (760, 0.92), (810, 0.0), (960, 0.0)]:
               s_master_mix.inputs["Fac"].default_value = val
               s_master_mix.inputs["Fac"].keyframe_insert("default_value", frame=fr)
@@ -152,7 +150,6 @@ jobs:
           counter.data.materials.append(mat_counter)
 
           # 6. BUILD MICROWAVE (AAA PROCEDURAL)
-          # Outer Shell (Hollow Box)
           bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.55))
           shell = bpy.context.active_object
           shell.name = "Microwave_Shell"
@@ -161,7 +158,6 @@ jobs:
           add_bevel(shell, 0.03, 3)
           shell.data.materials.append(mat_body_shell)
 
-          # Inner Cooking Cavity
           bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-0.18, 0.0, 0.54))
           cavity = bpy.context.active_object
           cavity.name = "Cooking_Cavity"
@@ -169,7 +165,6 @@ jobs:
           bpy.ops.object.transform_apply(scale=True)
           cavity.data.materials.append(mat_cavity)
 
-          # Control Panel (Right Side)
           bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.58, -0.53, 0.55))
           panel = bpy.context.active_object
           panel.scale = (0.34, 0.04, 0.88)
@@ -177,14 +172,12 @@ jobs:
           add_bevel(panel, 0.01, 2)
           panel.data.materials.append(mat_panel)
 
-          # LED Display
           bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.58, -0.555, 0.78))
           led = bpy.context.active_object
           led.scale = (0.24, 0.015, 0.12)
           bpy.ops.object.transform_apply(scale=True)
           led.data.materials.append(mat_led)
 
-          # Door Pivot (Left Edge)
           door_pivot = bpy.data.objects.new("Door_Pivot", None)
           scene.collection.objects.link(door_pivot)
           door_pivot.location = (-0.78, -0.53, 0.55)
@@ -196,25 +189,22 @@ jobs:
           door_glass.data.materials.append(mat_glass)
           door_glass.parent = door_pivot
 
-          # Animate Door: Closes at start (0-2s), Opens at Payoff (28-32s)
           for fr, ang in [(1, -0.55), (45, 0.0), (830, 0.0), (890, -0.75), (960, -0.75)]:
               door_pivot.rotation_euler = (0, 0, ang)
               door_pivot.keyframe_insert("rotation_euler", frame=fr)
 
-          # 7. INTERNAL MAGNETRON & WAVEGUIDE (RIGHT COMPARTMENT)
+          # 7. INTERNAL MAGNETRON & WAVEGUIDE
           bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.14, depth=0.34, location=(0.56, 0.05, 0.52))
           magnetron = bpy.context.active_object
           magnetron.name = "Magnetron_Core"
           add_bevel(magnetron, 0.01, 2)
           magnetron.data.materials.append(mat_copper)
 
-          # Cooling Fins around Magnetron
           for i in range(6):
               bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.19, depth=0.015, location=(0.56, 0.05, 0.39 + i * 0.05))
               fin = bpy.context.active_object
               fin.data.materials.append(mat_steel)
 
-          # Waveguide Channel (connects magnetron to cavity)
           bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.40, 0.05, 0.72))
           waveguide = bpy.context.active_object
           waveguide.scale = (0.38, 0.14, 0.10)
@@ -232,7 +222,6 @@ jobs:
           plate.data.materials.append(mat_glass)
           plate.parent = turntable_pivot
 
-          # Soup Bowl
           bpy.ops.mesh.primitive_uv_sphere_add(segments=36, ring_count=18, radius=0.19, location=(0, 0, 0.14))
           bowl = bpy.context.active_object
           bowl.scale = (1.0, 1.0, 0.65)
@@ -245,12 +234,11 @@ jobs:
           soup.data.materials.append(mat_soup)
           soup.parent = turntable_pivot
 
-          # Rotate Turntable continuously
           for fr, rot in [(1, 0.0), (45, 0.0), (830, math.radians(720)), (960, math.radians(720))]:
               turntable_pivot.rotation_euler = (0, 0, rot)
               turntable_pivot.keyframe_insert("rotation_euler", frame=fr)
 
-          # 9. AI-CODED MICROWAVE ENERGY RINGS (TRAVELING FROM MAGNETRON TO BOWL)
+          # 9. AI-CODED MICROWAVE ENERGY RINGS
           for w_idx in range(6):
               bpy.ops.mesh.primitive_torus_add(major_radius=0.07, minor_radius=0.012, location=(0.45, 0.05, 0.70))
               ring = bpy.context.active_object
@@ -272,7 +260,7 @@ jobs:
                   ring.keyframe_insert("location", frame=t_start + 35)
                   ring.keyframe_insert("scale", frame=t_start + 35)
 
-          # 10. SURPRISE/REVEAL: VIBRATING H2O MOLECULES (COLD BLUE -> HOT RED)
+          # 10. SURPRISE/REVEAL: VIBRATING H2O MOLECULES
           mat_o = make_pbr("Oxygen_Heat", (0.1, 0.4, 0.95), roughness=0.22, emission=(0.1, 0.3, 0.9), emit_str=0.4)
           o_bsdf = mat_o.node_tree.nodes.get("Principled BSDF")
           for fr, col, em, estr in [
@@ -311,7 +299,6 @@ jobs:
                   hy.data.materials.append(mat_h)
                   hy.parent = mol_parent
 
-              # Vibrate rapidly during Act 4 (frames 480-780)
               for fr in range(480, 781, 6):
                   amp = 0.004 + (fr - 480) / 300.0 * 0.016
                   mol_parent.location = base_pos + Vector((
@@ -352,7 +339,7 @@ jobs:
           cam_data.lens = 45.0
           cam_data.dof.use_dof = True
           cam_data.dof.focus_object = target
-          cam_data.dof.aperture_fstop = 6.3  # Razor sharp hero subject
+          cam_data.dof.aperture_fstop = 6.3
           cam = bpy.data.objects.new("MainCam", cam_data)
           scene.collection.objects.link(cam)
           scene.camera = cam
@@ -362,20 +349,14 @@ jobs:
           track.track_axis = 'TRACK_NEGATIVE_Z'
           track.up_axis = 'UP_Y'
 
-          # 5-Act Camera Choreography
           cam_keys = [
-              # Act 1: Hook (Sharp Complete Microwave)
               (1,   (0.35, -3.1, 0.95), (0.0, 0.0, 0.55)),
               (110, (-0.15, -2.85, 0.90), (0.0, 0.0, 0.55)),
-              # Act 2: Setup / Cutaway
               (180, (0.95, -2.3, 1.05), (0.15, 0.0, 0.55)),
-              # Act 3: Exploration (Magnetron & Waveguide)
               (270, (1.35, -1.15, 0.82), (0.52, 0.05, 0.58)),
               (410, (0.55, -1.35, 0.92), (0.12, 0.02, 0.58)),
-              # Act 4: Surprise/Reveal (Macro H2O Molecules Heating)
               (500, (-0.18, -0.82, 0.56), (-0.18, 0.0, 0.39)),
               (750, (-0.38, -0.78, 0.58), (-0.18, 0.0, 0.39)),
-              # Act 5: Payoff (Pull back to Complete Microwave)
               (830, (0.25, -2.95, 0.95), (0.0, 0.0, 0.55)),
               (960, (-0.10, -3.15, 1.00), (0.0, 0.0, 0.55)),
           ]
@@ -385,21 +366,34 @@ jobs:
               cam.keyframe_insert("location", frame=fr)
               target.keyframe_insert("location", frame=fr)
 
-          # 13. SUBTLE COMPOSITOR (ANTI-GLARE LOCK)
-          scene.use_nodes = True
-          cnodes = scene.node_tree.nodes
-          clinks = scene.node_tree.links
-          rl = cnodes.get("Render Layers")
-          comp = cnodes.get("Composite")
-          glare = cnodes.new("CompositorNodeGlare")
-          glare.glare_type = 'FOG_GLOW'
-          glare.threshold = 3.2
-          glare.mix = -0.85
-          clinks.new(rl.outputs["Image"], glare.inputs["Image"])
-          clinks.new(glare.outputs["Image"], comp.inputs["Image"])
+          # 13. SUBTLE COMPOSITOR (BLENDER 5.2 SAFE + ANTI-GLARE LOCK)
+          try:
+              if hasattr(scene, "use_nodes"):
+                  scene.use_nodes = True
+                  ntree = scene.node_tree
+              else:
+                  ntree = bpy.data.node_groups.new("CompTree", "CompositorNodeTree")
+                  scene.compositing_node_group = ntree
+              cnodes = ntree.nodes
+              clinks = ntree.links
+              cnodes.clear()
+              rl = cnodes.new("CompositorNodeRLayers")
+              comp = cnodes.new("CompositorNodeComposite")
+              glare = cnodes.new("CompositorNodeGlare")
+              if hasattr(glare, "glare_type"):
+                  glare.glare_type = 'FOG_GLOW'
+              if hasattr(glare, "threshold"):
+                  glare.threshold = 3.2
+              if hasattr(glare, "mix"):
+                  glare.mix = -0.85
+              clinks.new(rl.outputs["Image"], glare.inputs["Image"])
+              clinks.new(glare.outputs["Image"], comp.inputs["Image"])
+          except Exception as comp_err:
+              print(f"Compositor fallback (clean render): {comp_err}")
 
-          bpy.ops.wm.save_as_mainfile(filepath="project.blend")
-          print("Saved project.blend successfully.")
+          out_blend = os.path.abspath("project.blend")
+          bpy.ops.wm.save_as_mainfile(filepath=out_blend)
+          print(f"Saved {out_blend} successfully.")
           EOF
 
       - name: Build project.blend
@@ -416,7 +410,6 @@ jobs:
           t = np.linspace(0, dur, int(sr * dur), endpoint=False)
           audio = np.zeros_like(t)
 
-          # Subtle ambient microwave hum (starts after door closes at 1.5s, stops at 27.6s)
           hum_env = np.where((t >= 1.5) & (t <= 27.6), 1.0, 0.0)
           hum = (0.10 * np.sin(2 * np.pi * 60 * t) + 0.05 * np.sin(2 * np.pi * 120 * t)) * hum_env
           audio += hum
@@ -443,7 +436,6 @@ jobs:
               env = np.minimum(lt * 40, 1.0) * np.minimum((length_s - lt) * 40, 1.0)
               audio[idx:idx+n] += amp * np.sin(2 * np.pi * freq * lt) * env
 
-          # Door close thud, J-cut risers, microwave beep & door open
           add_click(1.45, 140, 0.6)
           for r_time in [3.7, 8.7, 15.7, 25.7]:
               add_riser(r_time, 0.55, 0.22)
@@ -461,6 +453,7 @@ jobs:
           print("Generated sfx.wav")
           EOF
           python3 make_sfx.py
+          ls -lh project.blend sfx.wav
 
       - name: Upload Prepared Project
         uses: actions/upload-artifact@v4
@@ -469,6 +462,7 @@ jobs:
           path: |
             project.blend
             sfx.wav
+          if-no-files-found: error
           retention-days: 1
 
   render:
@@ -497,14 +491,15 @@ jobs:
           FRAMES_PER_BATCH=$(( TOTAL_FRAMES / TOTAL_BATCHES ))
           START_FRAME=$(( ${{ matrix.batch }} * FRAMES_PER_BATCH + 1 ))
           END_FRAME=$(( (${{ matrix.batch }} + 1) * FRAMES_PER_BATCH ))
-          mkdir -p frames
-          ./blender_bin/blender -b project.blend -o //frames/frame_#### -s $START_FRAME -e $END_FRAME -a
+          mkdir -p "$(pwd)/frames"
+          ./blender_bin/blender -b "$(pwd)/project.blend" -o "$(pwd)/frames/frame_####" -s $START_FRAME -e $END_FRAME -a
 
       - name: Upload Rendered Batch
         uses: actions/upload-artifact@v4
         with:
           name: frames-batch-${{ matrix.batch }}
           path: frames/*.png
+          if-no-files-found: error
           retention-days: 1
 
   merge:
@@ -533,3 +528,4 @@ jobs:
         with:
           name: Ep01-Microwave-Final
           path: final_video.mp4
+          if-no-files-found: error
