@@ -57,6 +57,7 @@ env:
   BLENDER_MIRROR_URL: "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
   HDRI_URL: "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/studio_small_09_2k.hdr"
   FPS: "30"
+  LIBGL_ALWAYS_SOFTWARE: "1"
 
 jobs:
   # ============================================================================
@@ -145,7 +146,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             ffmpeg xz-utils curl ca-certificates \
             libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 \
-            libsm6 libice6 libgl1 libxext6 libxxf86vm1
+            libsm6 libice6 libgl1 libegl1 libgles2 libgl1-mesa-dri \
+            libxext6 libxxf86vm1
 
       - name: Restore Blender 5.2.3 cache
         id: blender_cache
@@ -332,11 +334,6 @@ jobs:
                   col.objects.link(obj)
               return obj
 
-          def set_key(obj, data_path, frame, value=None):
-              if value is not None:
-                  setattr(obj, data_path, value)
-              obj.keyframe_insert(data_path=data_path, frame=frame)
-
           def make_mesh_obj(name, bm, material=None, location=(0, 0, 0)):
               mesh = bpy.data.meshes.new(name)
               bm.normal_update()
@@ -351,10 +348,12 @@ jobs:
               return obj
 
           # --------------------------------------------------------------------
-          # 3. RENDER, COLOR MANAGEMENT & COMPOSITOR (BLENDER 5.2 COMPATIBLE)
+          # 3. RENDER, COLOR MANAGEMENT & COMPOSITOR (BLENDER 5.2 CPU-SAFE)
           # --------------------------------------------------------------------
           scene.render.engine = 'CYCLES'
           scene.cycles.device = 'CPU'
+          if hasattr(scene.render, "compositor_device"):
+              scene.render.compositor_device = 'CPU'
           scene.cycles.samples = RENDER_SAMPLES
           scene.cycles.use_adaptive_sampling = True
           scene.cycles.adaptive_threshold = 0.025
@@ -452,7 +451,7 @@ jobs:
                               links.new(glare.outputs["Image"], out_node.inputs["Image"])
                           elif len(out_node.inputs) > 0:
                               links.new(glare.outputs["Image"], out_node.inputs[0])
-                      print("[BUILD] Compositor Fog Glow configured.")
+                      print("[BUILD] Compositor Fog Glow configured (CPU mode).")
           except Exception as exc:
               print(f"[WARN] Optional compositor setup skipped safely: {exc}")
 
@@ -579,7 +578,7 @@ jobs:
               out.location = (500, 0)
               mix = nodes.new("ShaderNodeMixShader")
               mix.location = (260, 0)
-              mix.inputs["Fac"].default_value = 0.0  # animated in Act 4
+              mix.inputs["Fac"].default_value = 0.0
               transp = nodes.new("ShaderNodeBsdfTransparent")
               transp.location = (0, 80)
               emiss = nodes.new("ShaderNodeEmission")
@@ -642,7 +641,6 @@ jobs:
               link_obj(lobj)
               return lobj
 
-          # Key, Fill, Rim + Interior Macro Accent
           add_area_light("KeyLight",  (0.32, -0.42, 0.36), (52, 0, 36),   18.0, 0.35, 0.28, (1.0, 0.96, 0.90))
           add_area_light("FillLight", (-0.40, -0.34, 0.22), (62, 0, -48),  6.5, 0.45, 0.35, (0.86, 0.92, 1.0))
           add_area_light("RimLight",  (-0.08, 0.40, 0.42), (125, 0, -12), 14.0, 0.40, 0.22, (0.95, 0.97, 1.0))
@@ -651,47 +649,36 @@ jobs:
           # --------------------------------------------------------------------
           # 6. MECHANICAL DIMENSIONS & EXACT BITTING MATHEMATICS
           # --------------------------------------------------------------------
-          # Scale: 1 Blender unit = 1 meter (padlock body ~56mm wide, 68mm tall, 26mm deep)
           BODY_W = 0.056
           BODY_H = 0.068
           BODY_D = 0.026
           PLUG_R = 0.0082
           PLUG_Y = 0.0
-          PLUG_Z = 0.024   # center of cylindrical plug above workbench (z=0)
-          SHEAR_Z = PLUG_Z + PLUG_R  # 0.0322m exact top shear line!
+          PLUG_Z = 0.024
+          SHEAR_Z = PLUG_Z + PLUG_R
 
-          # 5 Pin chambers along X (from left keyway entry X = -0.020 to right X = +0.012)
           PIN_XS = [-0.018, -0.0105, -0.003, 0.0045, 0.012]
           PIN_R = 0.00175
-          CHAMBER_R = 0.00205
-          # Key pin lengths (matching bitting depths): taller key pin = deeper key cut
           KEY_PIN_LEN = [0.0086, 0.0064, 0.0094, 0.0058, 0.0078]
           DRIVER_PIN_LEN = 0.0068
           CHAMBER_TOP_Z = 0.0565
-          # When aligned at shear line:
-          #   top of key pin == SHEAR_Z, bottom of key pin == SHEAR_Z - KEY_PIN_LEN[i]
-          #   bottom of driver pin == SHEAR_Z, top of driver pin == SHEAR_Z + DRIVER_PIN_LEN
-          # At rest (no key): each pin stack drops by REST_DROP[i] so driver pin blocks shear line!
           REST_DROP = [0.0034, 0.0042, 0.0028, 0.0044, 0.0036]
 
           # --------------------------------------------------------------------
           # 7. STUDIO BENCH & HERO PADLOCK GEOMETRY (AAA PROCEDURAL BMESH)
           # --------------------------------------------------------------------
-          # Studio Workbench (z <= 0)
           bm_bench = bmesh.new()
           bmesh.ops.create_cube(bm_bench, size=1.0)
           bmesh.ops.scale(bm_bench, vec=(1.2, 1.2, 0.04), verts=bm_bench.verts)
           bmesh.ops.translate(bm_bench, vec=(0.0, 0.0, -0.02), verts=bm_bench.verts)
           make_mesh_obj("StudioWorkbench", bm_bench, mat_slate)
 
-          # Curved seamless studio cyclorama backdrop behind padlock
           bm_cyc = bmesh.new()
           bmesh.ops.create_cube(bm_cyc, size=1.0)
           bmesh.ops.scale(bm_cyc, vec=(1.4, 0.02, 1.0), verts=bm_cyc.verts)
           bmesh.ops.translate(bm_cyc, vec=(0.0, 0.36, 0.45), verts=bm_cyc.verts)
           make_mesh_obj("StudioBackdrop", bm_cyc, mat_slate)
 
-          # Padlock Rear Housing Body (stays fixed; front half has cutaway cavity)
           bm_rear = bmesh.new()
           bmesh.ops.create_cube(bm_rear, size=1.0)
           bmesh.ops.scale(bm_rear, vec=(BODY_W, BODY_D * 0.56, BODY_H), verts=bm_rear.verts)
@@ -699,7 +686,6 @@ jobs:
           rear_body = make_mesh_obj("PadlockBody_Rear", bm_rear, mat_brass_body)
           add_bevel(rear_body, width=0.0024, segments=4)
 
-          # Machined Internal Bible Frame (left/right/bottom/top walls framing the cutaway interior)
           def make_box(name, cx, cy, cz, sx, sy, sz, mat, bevel_w=0.0008):
               bm = bmesh.new()
               bmesh.ops.create_cube(bm, size=1.0)
@@ -709,18 +695,15 @@ jobs:
               add_bevel(obj, width=bevel_w, segments=3)
               return obj
 
-          # Left, Right, Top, Bottom machined cutaway frame borders (y from -0.006 to +0.002)
           make_box("CutawayWall_Left",   -0.0252, -0.001, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0007)
           make_box("CutawayWall_Right",   0.0252, -0.001, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0007)
           make_box("CutawayWall_Top",     0.0,    -0.001, BODY_H - 0.0045, BODY_W - 0.010, 0.011, 0.009, mat_brass_cut, 0.0007)
           make_box("CutawayWall_Bottom",  0.0,    -0.001, 0.0055, BODY_W - 0.010, 0.011, 0.011, mat_brass_cut, 0.0007)
 
-          # Pin Chamber Divider Ribs (between the 5 chambers for machined realism)
           for i in range(len(PIN_XS) - 1):
               mid_x = 0.5 * (PIN_XS[i] + PIN_XS[i + 1])
               make_box(f"ChamberDivider_{i+1}", mid_x, 0.0025, 0.0445, 0.0022, 0.007, 0.0235, mat_brass_cut, 0.0004)
 
-          # Removable Front Brass Faceplate (Slides forward & out during Act 2, seals back in Act 5)
           faceplate_pivot = bpy.data.objects.new("Faceplate_Pivot", None)
           link_obj(faceplate_pivot)
           bm_fp = bmesh.new()
@@ -731,7 +714,6 @@ jobs:
           add_bevel(faceplate, width=0.0024, segments=4)
           faceplate.parent = faceplate_pivot
 
-          # Four Recessed Brass Corner Fasteners on Faceplate
           for idx, (fx, fz) in enumerate([(-0.022, 0.008), (0.022, 0.008), (-0.022, 0.060), (0.022, 0.060)], 1):
               bm_riv = bmesh.new()
               bmesh.ops.create_cone(bm_riv, cap_ends=True, cap_tris=False, segments=24,
@@ -742,12 +724,10 @@ jobs:
               add_bevel(riv, width=0.0003, segments=2)
               riv.parent = faceplate_pivot
 
-          # Cylindrical Plug Pivot (rotates around X axis when shear line clears!)
           plug_pivot = bpy.data.objects.new("Plug_Pivot", None)
           plug_pivot.location = (0.0, PLUG_Y, PLUG_Z)
           link_obj(plug_pivot)
 
-          # Machined Cylindrical Plug with Keyway Collar
           bm_plug = bmesh.new()
           bmesh.ops.create_cone(bm_plug, cap_ends=True, cap_tris=False, segments=48,
                                 radius1=PLUG_R, radius2=PLUG_R, depth=0.044)
@@ -757,7 +737,6 @@ jobs:
           add_bevel(plug_mesh, width=0.0006, segments=3)
           plug_mesh.parent = plug_pivot
 
-          # Brass Keyway Escutcheon Ring on Left Side of Padlock
           bm_esc = bmesh.new()
           bmesh.ops.create_cone(bm_esc, cap_ends=True, cap_tris=False, segments=48,
                                 radius1=PLUG_R + 0.0018, radius2=PLUG_R + 0.0014, depth=0.0035)
@@ -767,7 +746,6 @@ jobs:
           add_bevel(esc_obj, width=0.0004, segments=2)
           esc_obj.parent = plug_pivot
 
-          # Rear Cam Actuator attached to Plug (rotates with plug to pull locking bolts)
           bm_cam = bmesh.new()
           bmesh.ops.create_cube(bm_cam, size=1.0)
           bmesh.ops.scale(bm_cam, vec=(0.005, 0.012, 0.019), verts=bm_cam.verts)
@@ -776,11 +754,9 @@ jobs:
           add_bevel(cam_obj, width=0.0008, segments=3)
           cam_obj.parent = plug_pivot
 
-          # Dual Spring-Loaded Steel Locking Bolts (Pawls) engaging Shackle Notches
           bolt_left  = make_box("LockingBolt_Left",  -0.0105, 0.0, 0.056, 0.011, 0.0065, 0.0055, mat_bolt, 0.0006)
           bolt_right = make_box("LockingBolt_Right",  0.0105, 0.0, 0.056, 0.011, 0.0065, 0.0055, mat_bolt, 0.0006)
 
-          # Hardened Chrome-Steel U-Shackle (constructed from smooth 3D curve + bevel depth)
           shackle_pivot = bpy.data.objects.new("Shackle_Pivot", None)
           shackle_pivot.location = (0.0, 0.0, 0.0)
           link_obj(shackle_pivot)
@@ -791,16 +767,12 @@ jobs:
           curve_data.bevel_resolution = 10
           curve_data.use_fill_caps = True
           spline = curve_data.splines.new('POLY')
-          # U-arch: left leg (short, unlocks out of body), semicircular top, right leg (longer)
           pts = []
-          # Left leg up from z=0.048 to z=0.088 at x=-0.0165
           for k in range(8):
               pts.append((-0.0165, 0.0, 0.048 + 0.040 * (k / 7.0)))
-          # Top semicircular arch radius 0.0165 centered at (0, 0, 0.088)
           for k in range(1, 24):
               ang = math.pi * (1.0 - k / 24.0)
               pts.append((0.0165 * math.cos(ang), 0.0, 0.088 + 0.0165 * math.sin(ang)))
-          # Right leg down from z=0.088 to z=0.042 at x=+0.0165
           for k in range(9):
               pts.append((0.0165, 0.0, 0.088 - 0.046 * (k / 8.0)))
 
@@ -812,7 +784,6 @@ jobs:
           link_obj(shackle_obj)
           shackle_obj.parent = shackle_pivot
 
-          # Shackle Notch Collars (visual machined locking indentations on both legs)
           for s_name, sx in [("ShackleNotch_L", -0.0165), ("ShackleNotch_R", 0.0165)]:
               bm_n = bmesh.new()
               bmesh.ops.create_cone(bm_n, cap_ends=True, cap_tris=False, segments=24,
@@ -827,7 +798,6 @@ jobs:
           def make_pin_mesh(name, radius, length, mat, cone_tip=False):
               bm = bmesh.new()
               if cone_tip:
-                  # Chamfered bullet tip on bottom of key pin (rides smoothly over key bitting!)
                   tip_h = 0.0014
                   cyl_h = max(0.002, length - tip_h)
                   bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=28,
@@ -856,7 +826,6 @@ jobs:
               for k in range(steps + 1):
                   u = k / steps
                   ang = u * turns * 2.0 * math.pi
-                  # Origin at top of spring (z=0) extending downward to z=-height so scaling Z compresses cleanly!
                   sp.points[k].co = (radius * math.cos(ang), radius * math.sin(ang), -u * height, 1.0)
               sobj = bpy.data.objects.new(name, cdata)
               sobj.data.materials.append(mat)
@@ -866,7 +835,7 @@ jobs:
           key_pins = []
           driver_pins = []
           springs = []
-          SPRING_UNIT_H = 0.015  # base unscaled length
+          SPRING_UNIT_H = 0.015
 
           for i in range(5):
               px = PIN_XS[i]
@@ -882,12 +851,11 @@ jobs:
               sp.location = (px, PLUG_Y, CHAMBER_TOP_Z)
               springs.append(sp)
 
-          # Illustrative Shear-Line Alignment Optical Plane (Act 4 reveal aid)
           bm_sh = bmesh.new()
           bmesh.ops.create_cube(bm_sh, size=1.0)
           bmesh.ops.scale(bm_sh, vec=(0.044, 0.014, 0.00045), verts=bm_sh.verts)
           bmesh.ops.translate(bm_sh, vec=(-0.003, 0.0, SHEAR_Z), verts=bm_sh.verts)
-          shear_plane = make_mesh_obj("ShearLine_VisualAid", bm_sh, mat_shear)
+          make_mesh_obj("ShearLine_VisualAid", bm_sh, mat_shear)
 
           # --------------------------------------------------------------------
           # 9. MACHINED SERRATED NICKEL-SILVER KEY (EXACT BITTING PROFILE)
@@ -896,19 +864,15 @@ jobs:
           key_pivot.location = (0.0, PLUG_Y, PLUG_Z)
           link_obj(key_pivot)
 
-          # Build key blade profile in local coordinates (origin at plug center when fully inserted!)
-          # Top edge height at each PIN_XS[i] equals (SHEAR_Z - KEY_PIN_LEN[i]) - PLUG_Z
           key_blade_pts = []
           blade_bottom_z = -0.0068
           blade_left_x = -0.032
           blade_tip_x = 0.0175
 
-          # Start bottom-left, go to bottom-tip, up tip ramp, then step through 5 exact bitting valleys
           key_blade_pts.append((blade_left_x, blade_bottom_z))
           key_blade_pts.append((blade_tip_x, blade_bottom_z))
           key_blade_pts.append((blade_tip_x + 0.0022, -0.0032))
 
-          # Build bitting peaks & valleys from right (Pin 5) to left (Pin 1)
           for i in reversed(range(5)):
               px = PIN_XS[i]
               valley_z = (SHEAR_Z - KEY_PIN_LEN[i]) - PLUG_Z
@@ -922,7 +886,6 @@ jobs:
               key_blade_pts.append((px - 0.0012, valley_z))
           key_blade_pts.append((blade_left_x, 0.0036))
 
-          # Extrude key blade profile into 3D mesh with thickness 2.4mm
           bm_key = bmesh.new()
           half_t = 0.0012
           front_verts = [bm_key.verts.new((x, -half_t, z)) for (x, z) in key_blade_pts]
@@ -937,7 +900,6 @@ jobs:
           add_bevel(key_blade, width=0.00025, segments=2)
           key_blade.parent = key_pivot
 
-          # Machined Key Bow (Grip Handle) with Chamfered Shoulder & Keyring Hole
           bm_bow = bmesh.new()
           bmesh.ops.create_cone(bm_bow, cap_ends=True, cap_tris=False, segments=32,
                                 radius1=0.0145, radius2=0.0145, depth=0.0032)
@@ -948,7 +910,6 @@ jobs:
           add_bevel(key_bow, width=0.0005, segments=3)
           key_bow.parent = key_pivot
 
-          # Decorative Brass Shoulder Collar on Key
           bm_shld = bmesh.new()
           bmesh.ops.create_cube(bm_shld, size=1.0)
           bmesh.ops.scale(bm_shld, vec=(0.004, 0.0036, 0.014), verts=bm_shld.verts)
@@ -965,13 +926,11 @@ jobs:
               return t * t * (3.0 - 2.0 * t)
 
           def key_profile_z_at(local_x):
-              """Evaluate the exact top surface Z (in world space) of the key blade at local_x."""
               if local_x > blade_tip_x + 0.0022:
-                  return PLUG_Z - 0.012  # key hasn't reached this pin yet
+                  return PLUG_Z - 0.012
               if local_x < blade_left_x:
                   return PLUG_Z + 0.0036
-              # Linearly interpolate between consecutive upper-edge profile segments
-              upper = key_blade_pts[2:]  # from tip ramp to shoulder
+              upper = key_blade_pts[2:]
               for k in range(len(upper) - 1):
                   x1, z1 = upper[k]
                   x2, z2 = upper[k + 1]
@@ -981,11 +940,6 @@ jobs:
                       return PLUG_Z + z1 + u * (z2 - z1)
               return PLUG_Z - 0.012
 
-          # Key X-offset timeline:
-          #   Scene 1 (1..s1_end): glides from -0.088m to -0.048m (approaching keyway)
-          #   Scene 2..3: holds at -0.048m while cutaway opens & blocked torque occurs
-          #   Scene 4 (s4_start..s4_end): inserts smoothly from -0.048m to 0.000m!
-          #   Scene 5..8: stays inserted at 0.000m (and rotates 90 deg in Scene 7!)
           f_s1_start, f_s1_end = SCENES[0]
           f_s2_start, f_s2_end = SCENES[1]
           f_s3_start, f_s3_end = SCENES[2]
@@ -995,9 +949,7 @@ jobs:
           f_s7_start, f_s7_end = SCENES[6]
           f_s8_start, f_s8_end = SCENES[7]
 
-          # Evaluate per-frame deterministic physics for key, pins, springs, plug, bolts, shackle
           for frame in range(1, TOTAL_FRAMES + 1):
-              # A) Key insertion X position
               if frame <= f_s1_end:
                   u = smoothstep((frame - f_s1_start) / max(1, f_s1_end - f_s1_start))
                   key_x = -0.088 + 0.040 * u
@@ -1009,16 +961,13 @@ jobs:
               else:
                   key_x = 0.0
 
-              # B) Plug & Key Rotation around X axis
               rot_x = 0.0
-              # Scene 3: two small blocked torque attempts (3.5 deg wiggle, physically stopped!)
               if f_s3_start <= frame <= f_s3_end:
                   u3 = (frame - f_s3_start) / max(1, f_s3_end - f_s3_start)
                   if 0.22 <= u3 <= 0.42:
                       rot_x = math.radians(3.2) * math.sin(math.pi * (u3 - 0.22) / 0.20)
                   elif 0.58 <= u3 <= 0.78:
                       rot_x = math.radians(3.6) * math.sin(math.pi * (u3 - 0.58) / 0.20)
-              # Scene 7: full 90-degree smooth unlock rotation!
               elif frame >= f_s7_start:
                   u7 = smoothstep((frame - f_s7_start) / max(1, f_s7_end - f_s7_start))
                   rot_x = math.radians(90.0) * u7
@@ -1031,27 +980,21 @@ jobs:
               plug_pivot.rotation_euler = (rot_x, 0.0, 0.0)
               plug_pivot.keyframe_insert("rotation_euler", frame=frame)
 
-              # C) Exact Pin Stack Heights & Helical Spring Compression
               for i in range(5):
                   px = PIN_XS[i]
                   rest_bottom = SHEAR_Z - KEY_PIN_LEN[i] - REST_DROP[i]
-                  # Key blade contact height directly beneath pin i
                   key_contact_z = key_profile_z_at(px - key_x)
                   kp_bottom = max(rest_bottom, key_contact_z)
-                  # Lock cleanly at exact shear alignment once key is fully seated
                   if frame >= f_s5_start:
                       kp_bottom = SHEAR_Z - KEY_PIN_LEN[i]
                   dp_bottom = kp_bottom + KEY_PIN_LEN[i] + 0.00015
 
-                  # During plug rotation (Scene 7+), key pins rotate inside plug while driver pins stay in housing!
                   if rot_x > math.radians(5.0) and frame >= f_s7_start:
-                      # Rotate key pin center around (px, PLUG_Y, PLUG_Z)
                       rel_z = kp_bottom - PLUG_Z
                       ny = -rel_z * math.sin(rot_x)
                       nz = PLUG_Z + rel_z * math.cos(rot_x)
                       key_pins[i].location = (px, ny, nz)
                       key_pins[i].rotation_euler = (rot_x, 0.0, 0.0)
-                      # Driver pin remains resting cleanly on top of rotating plug cylinder
                       dp_bottom = SHEAR_Z + 0.00015
                   else:
                       key_pins[i].location = (px, PLUG_Y, kp_bottom)
@@ -1063,13 +1006,11 @@ jobs:
                   driver_pins[i].location = (px, PLUG_Y, dp_bottom)
                   driver_pins[i].keyframe_insert("location", frame=frame)
 
-                  # Compress helical spring from CHAMBER_TOP_Z down to top of driver pin
                   dp_top = dp_bottom + DRIVER_PIN_LEN
                   spring_h = max(0.0035, CHAMBER_TOP_Z - dp_top)
                   springs[i].scale = (1.0, 1.0, spring_h / SPRING_UNIT_H)
                   springs[i].keyframe_insert("scale", frame=frame)
 
-              # D) Faceplate Cutaway Animation (Scene 2 opens, Scene 8 seals back)
               if frame < f_s2_start:
                   fp_loc = (0.0, 0.0, 0.0)
               elif frame <= f_s2_end:
@@ -1078,19 +1019,16 @@ jobs:
               elif frame < f_s8_start:
                   fp_loc = (0.0, -0.055, -0.045)
               else:
-                  # Re-seal smoothly during first 35% of Scene 8
                   u8_seal = smoothstep((frame - f_s8_start) / max(1, int(0.35 * (f_s8_end - f_s8_start))))
                   inv = 1.0 - u8_seal
                   fp_loc = (0.0, -0.055 * inv, -0.045 * (inv ** 2))
               faceplate_pivot.location = fp_loc
               faceplate_pivot.keyframe_insert("location", frame=frame)
 
-              # Hide faceplate cleanly during macro interior scenes (Scenes 3-7) so it never blocks camera
               fp_hidden = (f_s3_start <= frame <= f_s7_end)
               faceplate.hide_render = fp_hidden
               faceplate.keyframe_insert("hide_render", frame=frame)
 
-              # E) Locking Bolts Retraction (Scene 7) & Shackle Pop (Scene 8)
               if frame < f_s7_start:
                   bolt_shift = 0.0
               elif frame <= f_s7_end:
@@ -1104,21 +1042,18 @@ jobs:
               bolt_left.keyframe_insert("location", frame=frame)
               bolt_right.keyframe_insert("location", frame=frame)
 
-              # Shackle pops open smoothly in Scene 8 with slight damped spring settle
               pop_start = s_frame(8, 0.36)
               pop_end   = s_frame(8, 0.72)
               if frame < pop_start:
                   shackle_z = 0.0
               elif frame <= pop_end:
                   up = (frame - pop_start) / max(1, pop_end - pop_start)
-                  # Fast spring launch + subtle physical overshoot settle
                   shackle_z = 0.022 * (1.0 - math.exp(-7.0 * up) * math.cos(2.6 * math.pi * up))
               else:
                   shackle_z = 0.022
               shackle_pivot.location = (0.0, 0.0, shackle_z)
               shackle_pivot.keyframe_insert("location", frame=frame)
 
-              # F) Shear Line Visual Aid (Act 4 Scene 6 only)
               if f_s6_start <= frame <= f_s6_end:
                   u6 = (frame - f_s6_start) / max(1, f_s6_end - f_s6_start)
                   glow = math.sin(math.pi * u6) ** 0.7
@@ -1127,7 +1062,6 @@ jobs:
                   shear_mix_node.inputs["Fac"].default_value = 0.0
               shear_mix_node.inputs["Fac"].keyframe_insert("default_value", frame=frame)
 
-              # G) Interior Accent Light (on during cutaway Scenes 2-7)
               if f_s2_start <= frame <= f_s7_end:
                   interior_light.data.energy = 2.4
               else:
@@ -1158,30 +1092,21 @@ jobs:
           track.track_axis = 'TRACK_NEGATIVE_Z'
           track.up_axis = 'UP_Y'
 
-          # Scene camera choreography: (frame, cam_loc, target_loc, lens_mm, fstop, use_dof)
           CAM_KEYS = [
-              # Scene 1: Hero 3/4 establishing shot, smooth dolly-in
               (f_s1_start, (-0.115, -0.205, 0.072), (-0.008, 0.0, 0.048), 50.0, 5.6, True),
               (f_s1_end,   (-0.088, -0.175, 0.064), (-0.004, 0.0, 0.046), 52.0, 5.6, True),
-              # Scene 2: Cutaway reveal orbit to clean front elevation
               (f_s2_start, (-0.075, -0.168, 0.058), ( 0.000, 0.0, 0.042), 58.0, 7.1, True),
               (f_s2_end,   (-0.008, -0.142, 0.040), (-0.002, 0.0, 0.036), 60.0, 7.1, True),
-              # Scene 3: Macro close-up on blocked driver pins 1-3
               (f_s3_start, (-0.016, -0.078, 0.036), (-0.014, 0.0, 0.034), 85.0, 8.0, True),
               (f_s3_end,   (-0.002, -0.076, 0.036), (-0.004, 0.0, 0.034), 85.0, 8.0, True),
-              # Scene 4: Macro tracking following key tip from Pin 1 to Pin 5
               (f_s4_start, (-0.022, -0.088, 0.030), (-0.018, 0.0, 0.030), 75.0, 8.0, True),
               (f_s4_end,   ( 0.012, -0.086, 0.032), ( 0.008, 0.0, 0.032), 75.0, 8.0, True),
-              # Scene 5: Precision spring & pin inspection (DOF disabled for full mechanical clarity)
               (f_s5_start, (-0.010, -0.082, 0.026), (-0.003, 0.0, 0.044), 90.0, 8.0, False),
               (f_s5_end,   ( 0.008, -0.080, 0.032), ( 0.001, 0.0, 0.044), 90.0, 8.0, False),
-              # Scene 6: Shear-line alignment reveal push-in
               (f_s6_start, (-0.003, -0.098, 0.033), (-0.003, 0.0, 0.0322), 80.0, 8.0, True),
               (f_s6_end,   (-0.003, -0.074, 0.0325), (-0.003, 0.0, 0.0322), 82.0, 8.0, True),
-              # Scene 7: Dynamic tilt up from rotating plug to retracting locking bolts
               (f_s7_start, ( 0.042, -0.125, 0.032), ( 0.004, 0.0, 0.036), 55.0, 7.1, True),
               (f_s7_end,   ( 0.028, -0.132, 0.062), ( 0.002, 0.0, 0.056), 55.0, 7.1, True),
-              # Scene 8: Smooth pullback to complete unlocked padlock payoff
               (f_s8_start, (-0.042, -0.165, 0.058), ( 0.000, 0.0, 0.052), 50.0, 5.6, True),
               (f_s8_end,   (-0.092, -0.220, 0.082), ( 0.000, 0.0, 0.056), 50.0, 5.6, True),
           ]
@@ -1299,7 +1224,6 @@ jobs:
                       freq = f0 + (f1 - f0) * u
                       phase += 2.0 * math.pi * freq / SR
                       env = (k / att_n) if k < att_n else math.exp(-decay * (k - att_n) / SR)
-                      # Smooth tail fade-out
                       if k > total - 480:
                           env *= (total - k) / 480.0
                       sig = (1.0 - noise_mix) * math.sin(phase) + noise_mix * (rng.uniform(-1.0, 1.0))
@@ -1317,7 +1241,6 @@ jobs:
                   for k in range(total):
                       u = k / max(1, total - 1)
                       env = math.sin(math.pi * u) ** 1.4
-                      # Sweep low-pass cutoff up then down
                       alpha = 0.02 + 0.16 * math.sin(math.pi * u)
                       nval = rng.uniform(-1.0, 1.0)
                       lp += alpha * (nval - lp)
@@ -1332,7 +1255,6 @@ jobs:
                   add_tone(t0, 0.06, base_freq * 2.41, base_freq * 2.35, amp * 0.55, pan, 0.001, 65.0, 0.05)
                   add_tone(t0, 0.04, 180.0, 95.0, amp * 0.45, pan, 0.001, 40.0, 0.25)
 
-              # 1. Subtle studio room tone bed across entire duration
               lp_l, lp_r = 0.0, 0.0
               for i in range(N):
                   t = i / SR
@@ -1343,20 +1265,15 @@ jobs:
                   L[i] += (lp_l * 0.06 + hum) * fade
                   R[i] += (lp_r * 0.06 + hum) * fade
 
-              # 2. Scene 1 (0..3s): Subtle key approach glide
               add_whoosh(scale_t(0.5), scale_t(2.2), 0.14, -0.4, 0.0)
-
-              # 3. Scene 2 (J-cut starting at 2.75s): Precision cutaway brass faceplate glide
               add_whoosh(scale_t(2.75), scale_t(2.4), 0.26, -0.1, 0.35)
               add_metal_click(scale_t(3.05), 1150.0, 0.22, 0.1)
 
-              # 4. Scene 3 (8..13.5s): Two blocked plug torque clunks
               add_metal_click(scale_t(9.4),  680.0, 0.32, -0.15)
               add_metal_click(scale_t(9.75), 540.0, 0.24, -0.10)
               add_metal_click(scale_t(11.35), 710.0, 0.35, 0.05)
               add_metal_click(scale_t(11.70), 520.0, 0.25, 0.05)
 
-              # 5. Scene 4 (13.5..19.5s): Key sliding into keyway + 5 pitch-stepped brass pin clicks
               add_whoosh(scale_t(13.4), scale_t(5.6), 0.16, -0.35, 0.35)
               pin_times = [14.3, 15.3, 16.3, 17.4, 18.5]
               pin_freqs = [1650.0, 1980.0, 1520.0, 2150.0, 1820.0]
@@ -1364,21 +1281,17 @@ jobs:
                   pan = -0.3 + 0.15 * idx
                   add_metal_click(scale_t(pt), pf, 0.34, pan)
 
-              # 6. Scene 5 (19.5..25s): Subtle spring tension settle
               add_tone(scale_t(20.0), scale_t(4.2), 210.0, 224.0, 0.05, 0.0, 0.4, 0.5, 0.08)
               add_metal_click(scale_t(23.6), 2400.0, 0.16, 0.15)
 
-              # 7. Scene 6 (25..29s): Shear-line alignment crystalline harmonic reveal (L-cut into Scene 7)
               add_tone(scale_t(25.1), scale_t(4.4), 523.25, 523.25, 0.20, -0.1, 0.15, 0.9, 0.0)
               add_tone(scale_t(25.15), scale_t(4.2), 783.99, 783.99, 0.14,  0.1, 0.18, 1.1, 0.0)
               add_tone(scale_t(25.1), scale_t(3.6), 130.81, 130.81, 0.18,  0.0, 0.25, 0.8, 0.0)
 
-              # 8. Scene 7 (29..32s): Cylinder 90-deg rotation + dual steel bolt retraction
               add_whoosh(scale_t(28.9), scale_t(2.6), 0.22, -0.2, 0.25)
               add_metal_click(scale_t(30.4), 920.0, 0.36, -0.2)
               add_metal_click(scale_t(30.65), 1040.0, 0.36, 0.2)
 
-              # 9. Scene 8 (32..36s): Faceplate re-seal + crisp spring-loaded shackle POP/SNAP payoff
               add_whoosh(scale_t(32.0), scale_t(1.4), 0.22, 0.2, -0.1)
               pop_t = scale_t(33.45)
               add_metal_click(pop_t, 1480.0, 0.55, 0.0)
@@ -1435,7 +1348,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             xz-utils curl ca-certificates \
             libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 \
-            libsm6 libice6 libgl1 libxext6 libxxf86vm1
+            libsm6 libice6 libgl1 libegl1 libgles2 libgl1-mesa-dri \
+            libxext6 libxxf86vm1
 
       - name: Restore Blender 5.2.3 cache
         id: blender_cache
@@ -1498,7 +1412,6 @@ jobs:
             -e "${END_FRAME}" \
             -a -- --cycles-device CPU
 
-          # Validate every assigned PNG frame exists, is non-empty, and has valid PNG magic bytes
           python3 - << PYEOF
           import os, sys
 
@@ -1596,7 +1509,6 @@ jobs:
                   print(f"::error::Dimension mismatch in {p}: {w}x{h} vs {expected_w}x{expected_h}", file=sys.stderr)
                   sys.exit(1)
 
-          # Spot-check sampled frames across all 5 acts for unintended all-black renders
           sample_indices = sorted(set([1, total_frames // 4, total_frames // 2, (3 * total_frames) // 4, total_frames]))
           for idx in sample_indices:
               p = f"all_frames/frame_{idx:04d}.png"
@@ -1608,7 +1520,6 @@ jobs:
                   print(f"::error::FFmpeg failed to decode {p}: {res.stderr}", file=sys.stderr)
                   sys.exit(1)
 
-          # Validate prepared sfx.wav
           probe = subprocess.check_output([
               "ffprobe", "-v", "error", "-print_format", "json",
               "-show_streams", "prepared/sfx.wav"
@@ -1628,7 +1539,6 @@ jobs:
           DURATION_SEC: ${{ needs.prepare.outputs.duration }}
         run: |
           set -euo pipefail
-          # Pad/trim audio intentionally to exact video duration before mastering
           ffmpeg -y -v warning \
             -framerate 30 \
             -start_number 1 \
@@ -1648,7 +1558,6 @@ jobs:
           RES_SCALE: ${{ needs.prepare.outputs.resolution_scale }}
         run: |
           set -euo pipefail
-          # Full decode verification (fails on any corrupted frame or stream error)
           ffmpeg -v error -i final_video.mp4 -f null -
 
           python3 - << 'PYEOF'
@@ -1689,7 +1598,6 @@ jobs:
           assert int(a["sample_rate"]) == 48000, f"Sample rate mismatch: {a['sample_rate']}"
           assert int(a["channels"]) == 2, f"Channel count mismatch: {a['channels']}"
 
-          # Verify non-silent audio using volumedetect
           vol = subprocess.run(
               ["ffmpeg", "-v", "info", "-i", "final_video.mp4", "-af", "volumedetect", "-f", "null", "-"],
               capture_output=True, text=True
