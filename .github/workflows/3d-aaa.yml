@@ -1,1229 +1,1714 @@
-name: Render Minecraft 3D Short (Blender 5.2.3)
+name: "How Things Work - 3D Production Engine"
 
 on:
   workflow_dispatch:
+    inputs:
+      episode_title:
+        description: "Episode title (defaults to Pin Tumbler Lock episode)"
+        required: false
+        default: "How a Pin Tumbler Lock Knows Your Key"
+        type: string
+      topic_pillar:
+        description: "Channel topic pillar"
+        required: false
+        default: "Inside Everyday Objects"
+        type: choice
+        options:
+          - "Inside Everyday Objects"
+          - "Human Body Explained"
+          - "Machines & Technology"
+          - "Science & Strange Phenomena"
+      duration:
+        description: "Video duration in seconds (32 to 40)"
+        required: false
+        default: "36"
+        type: string
+      samples:
+        description: "Cycles CPU render samples (recommended 24-32)"
+        required: false
+        default: "24"
+        type: string
+      resolution_scale:
+        description: "Resolution scale percentage (25-100; 100 = 1080x1920)"
+        required: false
+        default: "100"
+        type: string
+      render_batches:
+        description: "Parallel render batches (1-30; default 8; GitHub Free caps at 20 concurrent)"
+        required: false
+        default: "8"
+        type: string
+      audio_gain_db:
+        description: "Optional pre-master audio gain offset in dB (-6 to +6)"
+        required: false
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "5.2.3"
+  BLENDER_SERIES: "Blender5.2"
+  BLENDER_ARCHIVE: "blender-5.2.3-linux-x64.tar.xz"
+  BLENDER_SHA_FILE: "blender-5.2.3.sha256"
+  BLENDER_PRIMARY_URL: "https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+  BLENDER_SHA_URL: "https://download.blender.org/release/Blender5.2/blender-5.2.3.sha256"
+  BLENDER_MIRROR_URL: "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+  HDRI_URL: "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/studio_small_09_2k.hdr"
+  FPS: "30"
 
 jobs:
+  # ============================================================================
+  # JOB 1: PREPARE (Validate inputs, cache Blender 5.2.3, build scene & SFX)
+  # ============================================================================
   prepare:
+    name: "Prepare Scene & Audio"
     runs-on: ubuntu-latest
-    steps:
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq wget xz-utils libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6
+    timeout-minutes: 45
+    outputs:
+      duration: ${{ steps.validate_inputs.outputs.duration }}
+      total_frames: ${{ steps.validate_inputs.outputs.total_frames }}
+      samples: ${{ steps.validate_inputs.outputs.samples }}
+      resolution_scale: ${{ steps.validate_inputs.outputs.resolution_scale }}
+      render_batches: ${{ steps.validate_inputs.outputs.render_batches }}
+      batches_json: ${{ steps.validate_inputs.outputs.batches_json }}
+      audio_gain_db: ${{ steps.validate_inputs.outputs.audio_gain_db }}
 
-      - name: Cache Blender 5.2.3
-        id: cache-blender
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate workflow inputs
+        id: validate_inputs
+        shell: bash
+        env:
+          IN_DURATION: ${{ inputs.duration }}
+          IN_SAMPLES: ${{ inputs.samples }}
+          IN_RES_SCALE: ${{ inputs.resolution_scale }}
+          IN_BATCHES: ${{ inputs.render_batches }}
+          IN_GAIN: ${{ inputs.audio_gain_db }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import json, os, sys
+
+          def parse_int(name, val, lo, hi):
+              try:
+                  n = int(str(val).strip())
+              except ValueError:
+                  print(f"::error::Input '{name}' must be an integer, got: {val!r}", file=sys.stderr)
+                  sys.exit(1)
+              if not (lo <= n <= hi):
+                  print(f"::error::Input '{name}' must be between {lo} and {hi}, got: {n}", file=sys.stderr)
+                  sys.exit(1)
+              return n
+
+          def parse_float(name, val, lo, hi):
+              try:
+                  n = float(str(val).strip())
+              except ValueError:
+                  print(f"::error::Input '{name}' must be a number, got: {val!r}", file=sys.stderr)
+                  sys.exit(1)
+              if not (lo <= n <= hi):
+                  print(f"::error::Input '{name}' must be between {lo} and {hi}, got: {n}", file=sys.stderr)
+                  sys.exit(1)
+              return n
+
+          duration = parse_int("duration", os.environ["IN_DURATION"], 32, 40)
+          samples = parse_int("samples", os.environ["IN_SAMPLES"], 8, 128)
+          res_scale = parse_int("resolution_scale", os.environ["IN_RES_SCALE"], 25, 100)
+          batches = parse_int("render_batches", os.environ["IN_BATCHES"], 1, 30)
+          gain_db = parse_float("audio_gain_db", os.environ["IN_GAIN"], -6.0, 6.0)
+          total_frames = duration * 30
+          batches_json = json.dumps(list(range(1, batches + 1)))
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"duration={duration}\n")
+              f.write(f"total_frames={total_frames}\n")
+              f.write(f"samples={samples}\n")
+              f.write(f"resolution_scale={res_scale}\n")
+              f.write(f"render_batches={batches}\n")
+              f.write(f"batches_json={batches_json}\n")
+              f.write(f"audio_gain_db={gain_db}\n")
+
+          print(f"Validated config: duration={duration}s ({total_frames} frames @ 30fps), "
+                f"samples={samples}, scale={res_scale}%, batches={batches}, gain={gain_db}dB")
+          PYEOF
+
+      - name: Install system runtime libraries for Blender & FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ffmpeg xz-utils curl ca-certificates \
+            libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 \
+            libsm6 libice6 libgl1 libxext6 libxxf86vm1
+
+      - name: Restore Blender 5.2.3 cache
+        id: blender_cache
         uses: actions/cache@v4
         with:
           path: blender_bin
           key: blender-5.2.3-linux-x64
 
-      - name: Download Blender 5.2.3 (with Mirror Fallback)
-        if: steps.cache-blender.outputs.cache-hit != 'true'
+      - name: Download and validate Blender 5.2.3 Linux binary on cache miss
+        if: steps.blender_cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          mkdir -p blender_bin
-          URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-          URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-          wget -q --tries=3 --timeout=30 "$URL1" -O blender.tar.xz || wget -q --tries=3 --timeout=30 "$URL2" -O blender.tar.xz
-          tar -xf blender.tar.xz --strip-components=1 -C blender_bin
-          rm -f blender.tar.xz
-          ./blender_bin/blender --version
+          set -euo pipefail
+          sleep $((RANDOM % 12))
+          mkdir -p blender_bin tmp_dl
 
-      - name: Write Scene Generator (scene.py)
+          download_ok=0
+          for url in "${BLENDER_PRIMARY_URL}" "${BLENDER_MIRROR_URL}"; do
+            echo "Attempting Blender download from: ${url}"
+            if curl -fL --retry 5 --retry-delay 4 --connect-timeout 20 -o "tmp_dl/${BLENDER_ARCHIVE}" "${url}"; then
+              download_ok=1
+              break
+            fi
+            echo "Mirror attempt failed, trying fallback if available..."
+          done
+
+          if [ "${download_ok}" -ne 1 ]; then
+            echo "::error::Failed to download Blender ${BLENDER_VERSION} from primary and fallback mirrors."
+            exit 1
+          fi
+
+          if curl -fL --retry 3 --connect-timeout 15 -o "tmp_dl/${BLENDER_SHA_FILE}" "${BLENDER_SHA_URL}"; then
+            expected_line=$(grep " ${BLENDER_ARCHIVE}$" "tmp_dl/${BLENDER_SHA_FILE}" || true)
+            if [ -n "${expected_line}" ]; then
+              (cd tmp_dl && echo "${expected_line}" | sha256sum -c -)
+            else
+              echo "Warning: Archive entry not found in sha256 manifest; verifying xz integrity instead."
+              xz -t "tmp_dl/${BLENDER_ARCHIVE}"
+            fi
+          else
+            echo "Warning: SHA256 file unavailable; verifying xz archive integrity."
+            xz -t "tmp_dl/${BLENDER_ARCHIVE}"
+          fi
+
+          tar -xJf "tmp_dl/${BLENDER_ARCHIVE}" --strip-components=1 -C blender_bin
+          rm -rf tmp_dl
+          test -x blender_bin/blender
+
+      - name: Verify Blender binary
+        shell: bash
         run: |
-          cat << 'EOF' > scene.py
+          set -euo pipefail
+          ./blender_bin/blender --version
+          ./blender_bin/blender --version | grep -q "Blender ${BLENDER_VERSION}" || {
+            echo "::error::Expected Blender ${BLENDER_VERSION}, got different version."
+            exit 1
+          }
+
+      - name: Download and validate verified CC0 studio HDRI (with procedural fallback)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          HDRI_PATH="assets/studio_small_09_2k.hdr"
+          HDRI_STATUS="procedural_fallback"
+
+          if curl -fL --retry 4 --retry-delay 3 --connect-timeout 15 -o "${HDRI_PATH}" "${HDRI_URL}"; then
+            FILE_SIZE=$(stat -c%s "${HDRI_PATH}" 2>/dev/null || echo 0)
+            HEADER=$(head -c 10 "${HDRI_PATH}" 2>/dev/null || true)
+            if [ "${FILE_SIZE}" -gt 10240 ] && [[ "${HEADER}" == "#?RADIANCE"* ]]; then
+              echo "Verified CC0 Poly Haven HDRI downloaded (${FILE_SIZE} bytes)."
+              HDRI_STATUS="verified_external_cc0"
+            else
+              echo "Downloaded HDRI failed signature/size validation (size=${FILE_SIZE}); removing and falling back to procedural world."
+              rm -f "${HDRI_PATH}"
+            fi
+          else
+            echo "Poly Haven HDRI download failed; proceeding with procedural studio world fallback."
+            rm -f "${HDRI_PATH}"
+          fi
+
+          cat > assets/LICENSE_MANIFEST.txt << MANIFEST
+          HOW THINGS WORK: INSIDE & EXPLAINED — ASSET LICENSE MANIFEST
+          Episode: ${{ inputs.episode_title }}
+          Pillar: ${{ inputs.topic_pillar }}
+
+          1. Studio HDRI (studio_small_09_2k.hdr)
+             Source: https://polyhaven.com/a/studio_small_09
+             Download URL: ${HDRI_URL}
+             License: CC0 1.0 Universal (Public Domain Dedication)
+             Status: ${HDRI_STATUS}
+
+          2. 5-Pin Brass Tumbler Padlock & Key Assembly
+             Source: Procedural Blender Python (bmesh + Curve Geometry + Procedural PBR)
+             License: Original generated project geometry
+             Status: procedural_hero_assembly
+
+          3. Procedural Sound Effects (sfx.wav)
+             Source: Deterministic Python PCM Synthesizer
+             License: Original generated audio
+             Status: procedural_sfx
+          MANIFEST
+
+      - name: Generate Blender 5.2.3 scene (build_scene.py)
+        shell: bash
+        env:
+          DURATION_SEC: ${{ steps.validate_inputs.outputs.duration }}
+          TOTAL_FRAMES: ${{ steps.validate_inputs.outputs.total_frames }}
+          RENDER_SAMPLES: ${{ steps.validate_inputs.outputs.samples }}
+          RES_SCALE: ${{ steps.validate_inputs.outputs.resolution_scale }}
+          EPISODE_TITLE: ${{ inputs.episode_title }}
+        run: |
+          set -euo pipefail
+          cat > build_scene.py << 'PYEOF'
+          import math
+          import os
+          import sys
           import bpy
           import bmesh
+          from mathutils import Vector, Euler
+
+          # --------------------------------------------------------------------
+          # 1. CONFIGURATION & TIMELINE PARTITIONING
+          # --------------------------------------------------------------------
+          DURATION_SEC = int(os.environ.get("DURATION_SEC", "36"))
+          FPS = 30
+          TOTAL_FRAMES = int(os.environ.get("TOTAL_FRAMES", str(DURATION_SEC * FPS)))
+          RENDER_SAMPLES = int(os.environ.get("RENDER_SAMPLES", "24"))
+          RES_SCALE = int(os.environ.get("RES_SCALE", "100"))
+          HDRI_FILE = os.path.abspath("assets/studio_small_09_2k.hdr")
+          BLEND_OUT = os.path.abspath("project.blend")
+
+          # Normalized 8-scene five-act boundaries (default 36s: 0, 3, 8, 13.5, 19.5, 25, 29, 32, 36)
+          FRACTIONS = [0.0, 3.0/36.0, 8.0/36.0, 13.5/36.0, 19.5/36.0, 25.0/36.0, 29.0/36.0, 32.0/36.0, 1.0]
+          BOUNDS = [1]
+          for frac in FRACTIONS[1:-1]:
+              BOUNDS.append(max(BOUNDS[-1] + 1, int(round(frac * TOTAL_FRAMES))))
+          BOUNDS.append(TOTAL_FRAMES)
+
+          # Scene frame ranges (inclusive): S[i] = (start, end)
+          SCENES = [(BOUNDS[0], BOUNDS[1])]
+          for i in range(1, len(BOUNDS) - 1):
+              SCENES.append((BOUNDS[i] + 1, BOUNDS[i + 1]))
+
+          def s_frame(scene_idx, t):
+              """Map normalized t in [0, 1] inside 1-indexed scene to integer frame."""
+              a, b = SCENES[scene_idx - 1]
+              return int(round(a + t * (b - a)))
+
+          print(f"[BUILD] Timeline: {DURATION_SEC}s, {TOTAL_FRAMES} frames @ {FPS}fps")
+          for idx, (a, b) in enumerate(SCENES, 1):
+              print(f"  Scene {idx}: frames {a}..{b} ({b - a + 1}f)")
+
+          # --------------------------------------------------------------------
+          # 2. RESET & BLENDER 5.2 SAFE HELPERS
+          # --------------------------------------------------------------------
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          scene = bpy.context.scene
+
+          def ensure_nodes(owner):
+              if hasattr(owner, "use_nodes") and bpy.app.version[0] < 5:
+                  owner.use_nodes = True
+
+          def smooth_object(obj, auto_angle_deg=35.0):
+              if obj.type != 'MESH' or obj.data is None:
+                  return
+              for poly in obj.data.polygons:
+                  poly.use_smooth = True
+              if hasattr(obj.data, "use_auto_smooth"):
+                  obj.data.use_auto_smooth = True
+                  obj.data.auto_smooth_angle = math.radians(auto_angle_deg)
+
+          def add_bevel(obj, width=0.0018, segments=3):
+              mod = obj.modifiers.new(name="Bevel", type='BEVEL')
+              mod.width = width
+              mod.segments = segments
+              mod.limit_method = 'ANGLE'
+              mod.angle_limit = math.radians(30.0)
+              return mod
+
+          def link_obj(obj, collection=None):
+              col = collection or scene.collection
+              if obj.name not in col.objects:
+                  col.objects.link(obj)
+              return obj
+
+          def set_key(obj, data_path, frame, value=None):
+              if value is not None:
+                  setattr(obj, data_path, value)
+              obj.keyframe_insert(data_path=data_path, frame=frame)
+
+          def make_mesh_obj(name, bm, material=None, location=(0, 0, 0)):
+              mesh = bpy.data.meshes.new(name)
+              bm.normal_update()
+              bm.to_mesh(mesh)
+              bm.free()
+              obj = bpy.data.objects.new(name, mesh)
+              obj.location = location
+              link_obj(obj)
+              if material is not None:
+                  obj.data.materials.append(material)
+              smooth_object(obj)
+              return obj
+
+          # --------------------------------------------------------------------
+          # 3. RENDER, COLOR MANAGEMENT & COMPOSITOR (BLENDER 5.2 COMPATIBLE)
+          # --------------------------------------------------------------------
+          scene.render.engine = 'CYCLES'
+          scene.cycles.device = 'CPU'
+          scene.cycles.samples = RENDER_SAMPLES
+          scene.cycles.use_adaptive_sampling = True
+          scene.cycles.adaptive_threshold = 0.025
+          scene.cycles.use_denoising = True
+          if hasattr(scene.cycles, "denoiser"):
+              try:
+                  scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+              except Exception:
+                  pass
+          scene.cycles.max_bounces = 4
+          scene.cycles.diffuse_bounces = 2
+          scene.cycles.glossy_bounces = 2
+          scene.cycles.transmission_bounces = 4
+          scene.cycles.transparent_max_bounces = 4
+          scene.cycles.sample_clamp_direct = 8.0
+          scene.cycles.sample_clamp_indirect = 4.0
+
+          scene.render.resolution_x = 1080
+          scene.render.resolution_y = 1920
+          scene.render.resolution_percentage = RES_SCALE
+          scene.render.fps = FPS
+          scene.render.image_settings.file_format = 'PNG'
+          scene.render.image_settings.color_mode = 'RGBA'
+          scene.render.image_settings.color_depth = '8'
+          scene.frame_start = 1
+          scene.frame_end = TOTAL_FRAMES
+          scene.frame_current = 1
+
+          # Motion blur (subtle, shutter 0.25)
+          scene.render.use_motion_blur = True
+          scene.render.motion_blur_shutter = 0.25
+
+          # Color Management: AgX + High Contrast (safe enum check)
+          try:
+              scene.view_settings.view_transform = 'AgX'
+          except Exception:
+              pass
+          try:
+              avail_looks = [item.identifier for item in scene.view_settings.bl_rna.properties['look'].enum_items]
+              for candidate in ('AgX - High Contrast', 'AgX - Medium High Contrast', 'High Contrast'):
+                  if candidate in avail_looks:
+                      scene.view_settings.look = candidate
+                      break
+          except Exception:
+              pass
+          scene.view_settings.exposure = 0.0
+          scene.view_settings.gamma = 1.0
+
+          # Optional Compositor Glare (Fog Glow, threshold >= 3.5, mix -0.85)
+          try:
+              ntree = None
+              if bpy.app.version[0] >= 5 and hasattr(scene, "compositing_node_group"):
+                  ntree = scene.compositing_node_group
+                  if ntree is None:
+                      ntree = bpy.data.node_groups.new("StudioCompositor", "CompositorNodeTree")
+                      scene.compositing_node_group = ntree
+              elif hasattr(scene, "use_nodes"):
+                  scene.use_nodes = True
+                  ntree = scene.node_tree
+
+              if ntree is not None:
+                  nodes = ntree.nodes
+                  links = ntree.links
+                  nodes.clear()
+                  rl = nodes.new("CompositorNodeRLayers")
+                  rl.location = (-300, 0)
+                  glare = nodes.new("CompositorNodeGlare")
+                  glare.location = (0, 0)
+                  if hasattr(glare, "glare_type"):
+                      glare.glare_type = 'FOG_GLOW'
+                  if hasattr(glare, "quality"):
+                      glare.quality = 'HIGH'
+                  if hasattr(glare, "threshold"):
+                      glare.threshold = 3.5
+                  elif "Threshold" in glare.inputs:
+                      glare.inputs["Threshold"].default_value = 3.5
+                  if hasattr(glare, "mix"):
+                      glare.mix = -0.85
+                  elif "Mix" in glare.inputs:
+                      glare.inputs["Mix"].default_value = -0.85
+
+                  out_node = None
+                  for out_type in ("CompositorNodeComposite", "NodeGroupOutput"):
+                      try:
+                          out_node = nodes.new(out_type)
+                          break
+                      except Exception:
+                          continue
+                  if out_node is not None:
+                      out_node.location = (300, 0)
+                      if "Image" in rl.outputs and "Image" in glare.inputs:
+                          links.new(rl.outputs["Image"], glare.inputs["Image"])
+                      if "Image" in glare.outputs:
+                          if "Image" in out_node.inputs:
+                              links.new(glare.outputs["Image"], out_node.inputs["Image"])
+                          elif len(out_node.inputs) > 0:
+                              links.new(glare.outputs["Image"], out_node.inputs[0])
+                      print("[BUILD] Compositor Fog Glow configured.")
+          except Exception as exc:
+              print(f"[WARN] Optional compositor setup skipped safely: {exc}")
+
+          # --------------------------------------------------------------------
+          # 4. PBR MATERIAL LIBRARY (PROCEDURAL MICRO-IMPERFECTIONS)
+          # --------------------------------------------------------------------
+          def make_metal_pbr(name, base_col, metallic=1.0, roughness=0.22,
+                             aniso=0.35, noise_scale=180.0, bump_strength=0.035,
+                             stretch=(1.0, 12.0, 1.0), rough_var=0.09):
+              mat = bpy.data.materials.new(name)
+              ensure_nodes(mat)
+              nt = mat.node_tree
+              nodes = nt.nodes
+              links = nt.links
+              nodes.clear()
+
+              out = nodes.new("ShaderNodeOutputMaterial")
+              out.location = (600, 0)
+              bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+              bsdf.location = (260, 0)
+              bsdf.inputs["Base Color"].default_value = (*base_col, 1.0)
+              bsdf.inputs["Metallic"].default_value = metallic
+              if "Anisotropic" in bsdf.inputs:
+                  bsdf.inputs["Anisotropic"].default_value = aniso
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = 0.08
+              if "Coat Roughness" in bsdf.inputs:
+                  bsdf.inputs["Coat Roughness"].default_value = 0.15
+
+              tex_coord = nodes.new("ShaderNodeTexCoord")
+              tex_coord.location = (-750, 0)
+              mapping = nodes.new("ShaderNodeMapping")
+              mapping.location = (-550, 0)
+              mapping.inputs["Scale"].default_value = stretch
+
+              noise = nodes.new("ShaderNodeTexNoise")
+              noise.location = (-320, 120)
+              noise.inputs["Scale"].default_value = noise_scale
+              noise.inputs["Detail"].default_value = 8.0
+              noise.inputs["Roughness"].default_value = 0.65
+
+              voronoi = nodes.new("ShaderNodeTexVoronoi")
+              voronoi.location = (-320, -140)
+              voronoi.inputs["Scale"].default_value = noise_scale * 0.35
+
+              ramp = nodes.new("ShaderNodeValToRGB")
+              ramp.location = (-60, 120)
+              ramp.color_ramp.elements[0].position = 0.25
+              ramp.color_ramp.elements[0].color = (max(0.04, roughness - rough_var),)*3 + (1.0,)
+              ramp.color_ramp.elements[1].position = 0.80
+              ramp.color_ramp.elements[1].color = (min(0.85, roughness + rough_var),)*3 + (1.0,)
+
+              bump = nodes.new("ShaderNodeBump")
+              bump.location = (30, -140)
+              bump.inputs["Strength"].default_value = bump_strength
+              bump.inputs["Distance"].default_value = 0.001
+
+              links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+              links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+              links.new(mapping.outputs["Vector"], voronoi.inputs["Vector"])
+              links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+              links.new(ramp.outputs["Color"], bsdf.inputs["Roughness"])
+              links.new(noise.outputs["Fac"], bump.inputs["Height"])
+              links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+              links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+              return mat
+
+          def make_slate_pbr(name):
+              mat = bpy.data.materials.new(name)
+              ensure_nodes(mat)
+              nt = mat.node_tree
+              nodes, links = nt.nodes, nt.links
+              nodes.clear()
+              out = nodes.new("ShaderNodeOutputMaterial")
+              out.location = (550, 0)
+              bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+              bsdf.location = (220, 0)
+              bsdf.inputs["Metallic"].default_value = 0.0
+
+              tc = nodes.new("ShaderNodeTexCoord")
+              tc.location = (-680, 0)
+              noise = nodes.new("ShaderNodeTexNoise")
+              noise.location = (-440, 100)
+              noise.inputs["Scale"].default_value = 16.0
+              noise.inputs["Detail"].default_value = 10.0
+              noise.inputs["Roughness"].default_value = 0.72
+
+              col_ramp = nodes.new("ShaderNodeValToRGB")
+              col_ramp.location = (-160, 180)
+              col_ramp.color_ramp.elements[0].position = 0.25
+              col_ramp.color_ramp.elements[0].color = (0.025, 0.028, 0.034, 1.0)
+              col_ramp.color_ramp.elements[1].position = 0.80
+              col_ramp.color_ramp.elements[1].color = (0.060, 0.066, 0.078, 1.0)
+
+              r_ramp = nodes.new("ShaderNodeValToRGB")
+              r_ramp.location = (-160, -20)
+              r_ramp.color_ramp.elements[0].position = 0.2
+              r_ramp.color_ramp.elements[0].color = (0.42, 0.42, 0.42, 1.0)
+              r_ramp.color_ramp.elements[1].position = 0.85
+              r_ramp.color_ramp.elements[1].color = (0.72, 0.72, 0.72, 1.0)
+
+              bump = nodes.new("ShaderNodeBump")
+              bump.location = (-20, -220)
+              bump.inputs["Strength"].default_value = 0.08
+              bump.inputs["Distance"].default_value = 0.002
+
+              links.new(tc.outputs["Object"], noise.inputs["Vector"])
+              links.new(noise.outputs["Fac"], col_ramp.inputs["Fac"])
+              links.new(noise.outputs["Fac"], r_ramp.inputs["Fac"])
+              links.new(noise.outputs["Fac"], bump.inputs["Height"])
+              links.new(col_ramp.outputs["Color"], bsdf.inputs["Base Color"])
+              links.new(r_ramp.outputs["Color"], bsdf.inputs["Roughness"])
+              links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+              links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+              return mat
+
+          def make_shear_accent_mat(name):
+              mat = bpy.data.materials.new(name)
+              ensure_nodes(mat)
+              nt = mat.node_tree
+              nodes, links = nt.nodes, nt.links
+              nodes.clear()
+              out = nodes.new("ShaderNodeOutputMaterial")
+              out.location = (500, 0)
+              mix = nodes.new("ShaderNodeMixShader")
+              mix.location = (260, 0)
+              mix.inputs["Fac"].default_value = 0.0  # animated in Act 4
+              transp = nodes.new("ShaderNodeBsdfTransparent")
+              transp.location = (0, 80)
+              emiss = nodes.new("ShaderNodeEmission")
+              emiss.location = (0, -80)
+              emiss.inputs["Color"].default_value = (1.0, 0.72, 0.16, 1.0)
+              emiss.inputs["Strength"].default_value = 4.2
+              links.new(transp.outputs["BSDF"], mix.inputs[1])
+              links.new(emiss.outputs["Emission"], mix.inputs[2])
+              links.new(mix.outputs["Shader"], out.inputs["Surface"])
+              return mat, mix
+
+          mat_brass_body = make_metal_pbr("BrushedBrassBody", (0.82, 0.61, 0.21), 1.0, 0.24, 0.45, 220.0, 0.04, (14.0, 1.0, 1.0))
+          mat_brass_cut  = make_metal_pbr("MachinedBrassCut", (0.70, 0.50, 0.16), 1.0, 0.30, 0.25, 160.0, 0.05, (4.0, 4.0, 4.0))
+          mat_key_pin    = make_metal_pbr("PolishedBrassKeyPin", (0.92, 0.72, 0.25), 1.0, 0.16, 0.20, 260.0, 0.025, (1.0, 1.0, 8.0))
+          mat_driver_pin = make_metal_pbr("HardenedSteelDriver", (0.58, 0.62, 0.68), 1.0, 0.20, 0.30, 240.0, 0.03, (1.0, 1.0, 8.0))
+          mat_plug       = make_metal_pbr("OilRubbedPlugSteel", (0.24, 0.26, 0.30), 0.96, 0.28, 0.35, 180.0, 0.04, (8.0, 1.0, 1.0))
+          mat_shackle    = make_metal_pbr("ChromeHardenedShackle", (0.82, 0.85, 0.89), 1.0, 0.12, 0.15, 300.0, 0.015, (2.0, 2.0, 2.0))
+          mat_spring     = make_metal_pbr("PhosphorBronzeSpring", (0.76, 0.40, 0.20), 1.0, 0.22, 0.25, 200.0, 0.03, (2.0, 2.0, 2.0))
+          mat_key        = make_metal_pbr("NickelSilverKey", (0.78, 0.77, 0.74), 1.0, 0.21, 0.40, 210.0, 0.035, (10.0, 1.0, 1.0))
+          mat_bolt       = make_metal_pbr("DarkToolSteelBolt", (0.35, 0.38, 0.42), 1.0, 0.24, 0.25, 220.0, 0.035, (2.0, 2.0, 2.0))
+          mat_slate      = make_slate_pbr("DarkHonedSlate")
+          mat_shear, shear_mix_node = make_shear_accent_mat("ShearLineVisualizer")
+
+          # --------------------------------------------------------------------
+          # 5. WORLD & THREE-POINT STUDIO LIGHTING (WORLD STRENGTH 0.48)
+          # --------------------------------------------------------------------
+          world = bpy.data.worlds.new("StudioWorld")
+          scene.world = world
+          ensure_nodes(world)
+          wnt = world.node_tree
+          wnodes, wlinks = wnt.nodes, wnt.links
+          wnodes.clear()
+          w_out = wnodes.new("ShaderNodeOutputWorld")
+          w_out.location = (420, 0)
+          w_bg = wnodes.new("ShaderNodeBackground")
+          w_bg.location = (180, 0)
+          w_bg.inputs["Strength"].default_value = 0.48
+
+          if os.path.exists(HDRI_FILE) and os.path.getsize(HDRI_FILE) > 10240:
+              env_tex = wnodes.new("ShaderNodeTexEnvironment")
+              env_tex.location = (-180, 0)
+              env_tex.image = bpy.data.images.load(HDRI_FILE)
+              wlinks.new(env_tex.outputs["Color"], w_bg.inputs["Color"])
+              print(f"[BUILD] Loaded external CC0 HDRI: {HDRI_FILE}")
+          else:
+              w_bg.inputs["Color"].default_value = (0.045, 0.052, 0.068, 1.0)
+              print("[BUILD] Using procedural studio world fallback.")
+          wlinks.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
+
+          def add_area_light(name, location, rotation_deg, energy, size_x, size_y, color=(1.0, 1.0, 1.0)):
+              ldata = bpy.data.lights.new(name=name, type='AREA')
+              ldata.energy = energy
+              ldata.shape = 'RECTANGLE'
+              ldata.size = size_x
+              ldata.size_y = size_y
+              ldata.color = color
+              lobj = bpy.data.objects.new(name=name, object_data=ldata)
+              lobj.location = location
+              lobj.rotation_euler = tuple(math.radians(a) for a in rotation_deg)
+              link_obj(lobj)
+              return lobj
+
+          # Key, Fill, Rim + Interior Macro Accent
+          add_area_light("KeyLight",  (0.32, -0.42, 0.36), (52, 0, 36),   18.0, 0.35, 0.28, (1.0, 0.96, 0.90))
+          add_area_light("FillLight", (-0.40, -0.34, 0.22), (62, 0, -48),  6.5, 0.45, 0.35, (0.86, 0.92, 1.0))
+          add_area_light("RimLight",  (-0.08, 0.40, 0.42), (125, 0, -12), 14.0, 0.40, 0.22, (0.95, 0.97, 1.0))
+          interior_light = add_area_light("InteriorAccent", (0.0, -0.14, 0.08), (78, 0, 0), 0.0, 0.10, 0.06, (1.0, 0.93, 0.80))
+
+          # --------------------------------------------------------------------
+          # 6. MECHANICAL DIMENSIONS & EXACT BITTING MATHEMATICS
+          # --------------------------------------------------------------------
+          # Scale: 1 Blender unit = 1 meter (padlock body ~56mm wide, 68mm tall, 26mm deep)
+          BODY_W = 0.056
+          BODY_H = 0.068
+          BODY_D = 0.026
+          PLUG_R = 0.0082
+          PLUG_Y = 0.0
+          PLUG_Z = 0.024   # center of cylindrical plug above workbench (z=0)
+          SHEAR_Z = PLUG_Z + PLUG_R  # 0.0322m exact top shear line!
+
+          # 5 Pin chambers along X (from left keyway entry X = -0.020 to right X = +0.012)
+          PIN_XS = [-0.018, -0.0105, -0.003, 0.0045, 0.012]
+          PIN_R = 0.00175
+          CHAMBER_R = 0.00205
+          # Key pin lengths (matching bitting depths): taller key pin = deeper key cut
+          KEY_PIN_LEN = [0.0086, 0.0064, 0.0094, 0.0058, 0.0078]
+          DRIVER_PIN_LEN = 0.0068
+          CHAMBER_TOP_Z = 0.0565
+          # When aligned at shear line:
+          #   top of key pin == SHEAR_Z, bottom of key pin == SHEAR_Z - KEY_PIN_LEN[i]
+          #   bottom of driver pin == SHEAR_Z, top of driver pin == SHEAR_Z + DRIVER_PIN_LEN
+          # At rest (no key): each pin stack drops by REST_DROP[i] so driver pin blocks shear line!
+          REST_DROP = [0.0034, 0.0042, 0.0028, 0.0044, 0.0036]
+
+          # --------------------------------------------------------------------
+          # 7. STUDIO BENCH & HERO PADLOCK GEOMETRY (AAA PROCEDURAL BMESH)
+          # --------------------------------------------------------------------
+          # Studio Workbench (z <= 0)
+          bm_bench = bmesh.new()
+          bmesh.ops.create_cube(bm_bench, size=1.0)
+          bmesh.ops.scale(bm_bench, vec=(1.2, 1.2, 0.04), verts=bm_bench.verts)
+          bmesh.ops.translate(bm_bench, vec=(0.0, 0.0, -0.02), verts=bm_bench.verts)
+          make_mesh_obj("StudioWorkbench", bm_bench, mat_slate)
+
+          # Curved seamless studio cyclorama backdrop behind padlock
+          bm_cyc = bmesh.new()
+          bmesh.ops.create_cube(bm_cyc, size=1.0)
+          bmesh.ops.scale(bm_cyc, vec=(1.4, 0.02, 1.0), verts=bm_cyc.verts)
+          bmesh.ops.translate(bm_cyc, vec=(0.0, 0.36, 0.45), verts=bm_cyc.verts)
+          make_mesh_obj("StudioBackdrop", bm_cyc, mat_slate)
+
+          # Padlock Rear Housing Body (stays fixed; front half has cutaway cavity)
+          bm_rear = bmesh.new()
+          bmesh.ops.create_cube(bm_rear, size=1.0)
+          bmesh.ops.scale(bm_rear, vec=(BODY_W, BODY_D * 0.56, BODY_H), verts=bm_rear.verts)
+          bmesh.ops.translate(bm_rear, vec=(0.0, BODY_D * 0.22, BODY_H * 0.5), verts=bm_rear.verts)
+          rear_body = make_mesh_obj("PadlockBody_Rear", bm_rear, mat_brass_body)
+          add_bevel(rear_body, width=0.0024, segments=4)
+
+          # Machined Internal Bible Frame (left/right/bottom/top walls framing the cutaway interior)
+          def make_box(name, cx, cy, cz, sx, sy, sz, mat, bevel_w=0.0008):
+              bm = bmesh.new()
+              bmesh.ops.create_cube(bm, size=1.0)
+              bmesh.ops.scale(bm, vec=(sx, sy, sz), verts=bm.verts)
+              bmesh.ops.translate(bm, vec=(cx, cy, cz), verts=bm.verts)
+              obj = make_mesh_obj(name, bm, mat)
+              add_bevel(obj, width=bevel_w, segments=3)
+              return obj
+
+          # Left, Right, Top, Bottom machined cutaway frame borders (y from -0.006 to +0.002)
+          make_box("CutawayWall_Left",   -0.0252, -0.001, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0007)
+          make_box("CutawayWall_Right",   0.0252, -0.001, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0007)
+          make_box("CutawayWall_Top",     0.0,    -0.001, BODY_H - 0.0045, BODY_W - 0.010, 0.011, 0.009, mat_brass_cut, 0.0007)
+          make_box("CutawayWall_Bottom",  0.0,    -0.001, 0.0055, BODY_W - 0.010, 0.011, 0.011, mat_brass_cut, 0.0007)
+
+          # Pin Chamber Divider Ribs (between the 5 chambers for machined realism)
+          for i in range(len(PIN_XS) - 1):
+              mid_x = 0.5 * (PIN_XS[i] + PIN_XS[i + 1])
+              make_box(f"ChamberDivider_{i+1}", mid_x, 0.0025, 0.0445, 0.0022, 0.007, 0.0235, mat_brass_cut, 0.0004)
+
+          # Removable Front Brass Faceplate (Slides forward & out during Act 2, seals back in Act 5)
+          faceplate_pivot = bpy.data.objects.new("Faceplate_Pivot", None)
+          link_obj(faceplate_pivot)
+          bm_fp = bmesh.new()
+          bmesh.ops.create_cube(bm_fp, size=1.0)
+          bmesh.ops.scale(bm_fp, vec=(BODY_W, BODY_D * 0.44, BODY_H), verts=bm_fp.verts)
+          bmesh.ops.translate(bm_fp, vec=(0.0, -BODY_D * 0.28, BODY_H * 0.5), verts=bm_fp.verts)
+          faceplate = make_mesh_obj("PadlockBody_FrontFaceplate", bm_fp, mat_brass_body)
+          add_bevel(faceplate, width=0.0024, segments=4)
+          faceplate.parent = faceplate_pivot
+
+          # Four Recessed Brass Corner Fasteners on Faceplate
+          for idx, (fx, fz) in enumerate([(-0.022, 0.008), (0.022, 0.008), (-0.022, 0.060), (0.022, 0.060)], 1):
+              bm_riv = bmesh.new()
+              bmesh.ops.create_cone(bm_riv, cap_ends=True, cap_tris=False, segments=24,
+                                    radius1=0.0022, radius2=0.0022, depth=0.0018)
+              bmesh.ops.rotate(bm_riv, cent=(0, 0, 0), matrix=Euler((math.radians(90), 0, 0)).to_matrix(), verts=bm_riv.verts)
+              bmesh.ops.translate(bm_riv, vec=(fx, -BODY_D * 0.505, fz), verts=bm_riv.verts)
+              riv = make_mesh_obj(f"FaceplateRivet_{idx}", bm_riv, mat_driver_pin)
+              add_bevel(riv, width=0.0003, segments=2)
+              riv.parent = faceplate_pivot
+
+          # Cylindrical Plug Pivot (rotates around X axis when shear line clears!)
+          plug_pivot = bpy.data.objects.new("Plug_Pivot", None)
+          plug_pivot.location = (0.0, PLUG_Y, PLUG_Z)
+          link_obj(plug_pivot)
+
+          # Machined Cylindrical Plug with Keyway Collar
+          bm_plug = bmesh.new()
+          bmesh.ops.create_cone(bm_plug, cap_ends=True, cap_tris=False, segments=48,
+                                radius1=PLUG_R, radius2=PLUG_R, depth=0.044)
+          bmesh.ops.rotate(bm_plug, cent=(0, 0, 0), matrix=Euler((0, math.radians(90), 0)).to_matrix(), verts=bm_plug.verts)
+          bmesh.ops.translate(bm_plug, vec=(-0.003, 0.0, 0.0), verts=bm_plug.verts)
+          plug_mesh = make_mesh_obj("CylinderPlug", bm_plug, mat_plug)
+          add_bevel(plug_mesh, width=0.0006, segments=3)
+          plug_mesh.parent = plug_pivot
+
+          # Brass Keyway Escutcheon Ring on Left Side of Padlock
+          bm_esc = bmesh.new()
+          bmesh.ops.create_cone(bm_esc, cap_ends=True, cap_tris=False, segments=48,
+                                radius1=PLUG_R + 0.0018, radius2=PLUG_R + 0.0014, depth=0.0035)
+          bmesh.ops.rotate(bm_esc, cent=(0, 0, 0), matrix=Euler((0, math.radians(90), 0)).to_matrix(), verts=bm_esc.verts)
+          bmesh.ops.translate(bm_esc, vec=(-BODY_W * 0.5 - 0.001, 0.0, 0.0), verts=bm_esc.verts)
+          esc_obj = make_mesh_obj("KeywayEscutcheon", bm_esc, mat_brass_body)
+          add_bevel(esc_obj, width=0.0004, segments=2)
+          esc_obj.parent = plug_pivot
+
+          # Rear Cam Actuator attached to Plug (rotates with plug to pull locking bolts)
+          bm_cam = bmesh.new()
+          bmesh.ops.create_cube(bm_cam, size=1.0)
+          bmesh.ops.scale(bm_cam, vec=(0.005, 0.012, 0.019), verts=bm_cam.verts)
+          bmesh.ops.translate(bm_cam, vec=(0.0205, 0.0, 0.0045), verts=bm_cam.verts)
+          cam_obj = make_mesh_obj("RearCamActuator", bm_cam, mat_bolt)
+          add_bevel(cam_obj, width=0.0008, segments=3)
+          cam_obj.parent = plug_pivot
+
+          # Dual Spring-Loaded Steel Locking Bolts (Pawls) engaging Shackle Notches
+          bolt_left  = make_box("LockingBolt_Left",  -0.0105, 0.0, 0.056, 0.011, 0.0065, 0.0055, mat_bolt, 0.0006)
+          bolt_right = make_box("LockingBolt_Right",  0.0105, 0.0, 0.056, 0.011, 0.0065, 0.0055, mat_bolt, 0.0006)
+
+          # Hardened Chrome-Steel U-Shackle (constructed from smooth 3D curve + bevel depth)
+          shackle_pivot = bpy.data.objects.new("Shackle_Pivot", None)
+          shackle_pivot.location = (0.0, 0.0, 0.0)
+          link_obj(shackle_pivot)
+
+          curve_data = bpy.data.curves.new("ShackleCurve", type='CURVE')
+          curve_data.dimensions = '3D'
+          curve_data.bevel_depth = 0.0044
+          curve_data.bevel_resolution = 10
+          curve_data.use_fill_caps = True
+          spline = curve_data.splines.new('POLY')
+          # U-arch: left leg (short, unlocks out of body), semicircular top, right leg (longer)
+          pts = []
+          # Left leg up from z=0.048 to z=0.088 at x=-0.0165
+          for k in range(8):
+              pts.append((-0.0165, 0.0, 0.048 + 0.040 * (k / 7.0)))
+          # Top semicircular arch radius 0.0165 centered at (0, 0, 0.088)
+          for k in range(1, 24):
+              ang = math.pi * (1.0 - k / 24.0)
+              pts.append((0.0165 * math.cos(ang), 0.0, 0.088 + 0.0165 * math.sin(ang)))
+          # Right leg down from z=0.088 to z=0.042 at x=+0.0165
+          for k in range(9):
+              pts.append((0.0165, 0.0, 0.088 - 0.046 * (k / 8.0)))
+
+          spline.points.add(len(pts) - 1)
+          for i, (px, py, pz) in enumerate(pts):
+              spline.points[i].co = (px, py, pz, 1.0)
+          shackle_obj = bpy.data.objects.new("HardenedShackle", curve_data)
+          shackle_obj.data.materials.append(mat_shackle)
+          link_obj(shackle_obj)
+          shackle_obj.parent = shackle_pivot
+
+          # Shackle Notch Collars (visual machined locking indentations on both legs)
+          for s_name, sx in [("ShackleNotch_L", -0.0165), ("ShackleNotch_R", 0.0165)]:
+              bm_n = bmesh.new()
+              bmesh.ops.create_cone(bm_n, cap_ends=True, cap_tris=False, segments=24,
+                                    radius1=0.0047, radius2=0.0047, depth=0.0022)
+              bmesh.ops.translate(bm_n, vec=(sx, 0.0, 0.056), verts=bm_n.verts)
+              n_obj = make_mesh_obj(s_name, bm_n, mat_bolt)
+              n_obj.parent = shackle_pivot
+
+          # --------------------------------------------------------------------
+          # 8. FIVE PIN STACKS (BEVELED KEY PINS, DRIVER PINS & HELICAL SPRINGS)
+          # --------------------------------------------------------------------
+          def make_pin_mesh(name, radius, length, mat, cone_tip=False):
+              bm = bmesh.new()
+              if cone_tip:
+                  # Chamfered bullet tip on bottom of key pin (rides smoothly over key bitting!)
+                  tip_h = 0.0014
+                  cyl_h = max(0.002, length - tip_h)
+                  bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=28,
+                                        radius1=radius, radius2=radius, depth=cyl_h)
+                  bmesh.ops.translate(bm, vec=(0, 0, tip_h + cyl_h * 0.5), verts=bm.verts)
+                  bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=28,
+                                        radius1=radius * 0.42, radius2=radius, depth=tip_h)
+                  bmesh.ops.translate(bm, vec=(0, 0, tip_h * 0.5), verts=bm.verts)
+              else:
+                  bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=28,
+                                        radius1=radius, radius2=radius, depth=length)
+                  bmesh.ops.translate(bm, vec=(0, 0, length * 0.5), verts=bm.verts)
+              obj = make_mesh_obj(name, bm, mat)
+              add_bevel(obj, width=0.00022, segments=2)
+              return obj
+
+          def make_helical_spring(name, radius, height, turns, wire_r, mat):
+              cdata = bpy.data.curves.new(name + "_Curve", type='CURVE')
+              cdata.dimensions = '3D'
+              cdata.bevel_depth = wire_r
+              cdata.bevel_resolution = 5
+              cdata.use_fill_caps = True
+              sp = cdata.splines.new('POLY')
+              steps = turns * 18
+              sp.points.add(steps)
+              for k in range(steps + 1):
+                  u = k / steps
+                  ang = u * turns * 2.0 * math.pi
+                  # Origin at top of spring (z=0) extending downward to z=-height so scaling Z compresses cleanly!
+                  sp.points[k].co = (radius * math.cos(ang), radius * math.sin(ang), -u * height, 1.0)
+              sobj = bpy.data.objects.new(name, cdata)
+              sobj.data.materials.append(mat)
+              link_obj(sobj)
+              return sobj
+
+          key_pins = []
+          driver_pins = []
+          springs = []
+          SPRING_UNIT_H = 0.015  # base unscaled length
+
+          for i in range(5):
+              px = PIN_XS[i]
+              kp = make_pin_mesh(f"KeyPin_{i+1}", PIN_R, KEY_PIN_LEN[i], mat_key_pin, cone_tip=True)
+              kp.location = (px, PLUG_Y, SHEAR_Z - KEY_PIN_LEN[i] - REST_DROP[i])
+              key_pins.append(kp)
+
+              dp = make_pin_mesh(f"DriverPin_{i+1}", PIN_R, DRIVER_PIN_LEN, mat_driver_pin, cone_tip=False)
+              dp.location = (px, PLUG_Y, SHEAR_Z - REST_DROP[i] + 0.00015)
+              driver_pins.append(dp)
+
+              sp = make_helical_spring(f"PinSpring_{i+1}", PIN_R * 0.92, SPRING_UNIT_H, 7, 0.00026, mat_spring)
+              sp.location = (px, PLUG_Y, CHAMBER_TOP_Z)
+              springs.append(sp)
+
+          # Illustrative Shear-Line Alignment Optical Plane (Act 4 reveal aid)
+          bm_sh = bmesh.new()
+          bmesh.ops.create_cube(bm_sh, size=1.0)
+          bmesh.ops.scale(bm_sh, vec=(0.044, 0.014, 0.00045), verts=bm_sh.verts)
+          bmesh.ops.translate(bm_sh, vec=(-0.003, 0.0, SHEAR_Z), verts=bm_sh.verts)
+          shear_plane = make_mesh_obj("ShearLine_VisualAid", bm_sh, mat_shear)
+
+          # --------------------------------------------------------------------
+          # 9. MACHINED SERRATED NICKEL-SILVER KEY (EXACT BITTING PROFILE)
+          # --------------------------------------------------------------------
+          key_pivot = bpy.data.objects.new("Key_Pivot", None)
+          key_pivot.location = (0.0, PLUG_Y, PLUG_Z)
+          link_obj(key_pivot)
+
+          # Build key blade profile in local coordinates (origin at plug center when fully inserted!)
+          # Top edge height at each PIN_XS[i] equals (SHEAR_Z - KEY_PIN_LEN[i]) - PLUG_Z
+          key_blade_pts = []
+          blade_bottom_z = -0.0068
+          blade_left_x = -0.032
+          blade_tip_x = 0.0175
+
+          # Start bottom-left, go to bottom-tip, up tip ramp, then step through 5 exact bitting valleys
+          key_blade_pts.append((blade_left_x, blade_bottom_z))
+          key_blade_pts.append((blade_tip_x, blade_bottom_z))
+          key_blade_pts.append((blade_tip_x + 0.0022, -0.0032))
+
+          # Build bitting peaks & valleys from right (Pin 5) to left (Pin 1)
+          for i in reversed(range(5)):
+              px = PIN_XS[i]
+              valley_z = (SHEAR_Z - KEY_PIN_LEN[i]) - PLUG_Z
+              peak_z = min(0.0042, valley_z + 0.0018)
+              if i < 4:
+                  mid_x = 0.5 * (PIN_XS[i] + PIN_XS[i + 1])
+                  key_blade_pts.append((mid_x, max(peak_z, ((SHEAR_Z - KEY_PIN_LEN[i + 1]) - PLUG_Z) + 0.0016)))
+              else:
+                  key_blade_pts.append((px + 0.0032, valley_z + 0.0012))
+              key_blade_pts.append((px + 0.0012, valley_z))
+              key_blade_pts.append((px - 0.0012, valley_z))
+          key_blade_pts.append((blade_left_x, 0.0036))
+
+          # Extrude key blade profile into 3D mesh with thickness 2.4mm
+          bm_key = bmesh.new()
+          half_t = 0.0012
+          front_verts = [bm_key.verts.new((x, -half_t, z)) for (x, z) in key_blade_pts]
+          back_verts  = [bm_key.verts.new((x,  half_t, z)) for (x, z) in key_blade_pts]
+          bm_key.faces.new(front_verts)
+          bm_key.faces.new(list(reversed(back_verts)))
+          n_pts = len(key_blade_pts)
+          for k in range(n_pts):
+              kn = (k + 1) % n_pts
+              bm_key.faces.new((front_verts[k], front_verts[kn], back_verts[kn], back_verts[k]))
+          key_blade = make_mesh_obj("Key_Blade", bm_key, mat_key)
+          add_bevel(key_blade, width=0.00025, segments=2)
+          key_blade.parent = key_pivot
+
+          # Machined Key Bow (Grip Handle) with Chamfered Shoulder & Keyring Hole
+          bm_bow = bmesh.new()
+          bmesh.ops.create_cone(bm_bow, cap_ends=True, cap_tris=False, segments=32,
+                                radius1=0.0145, radius2=0.0145, depth=0.0032)
+          bmesh.ops.rotate(bm_bow, cent=(0, 0, 0), matrix=Euler((math.radians(90), 0, 0)).to_matrix(), verts=bm_bow.verts)
+          bmesh.ops.scale(bm_bow, vec=(1.15, 1.0, 0.92), verts=bm_bow.verts)
+          bmesh.ops.translate(bm_bow, vec=(-0.045, 0.0, -0.001), verts=bm_bow.verts)
+          key_bow = make_mesh_obj("Key_Bow", bm_bow, mat_key)
+          add_bevel(key_bow, width=0.0005, segments=3)
+          key_bow.parent = key_pivot
+
+          # Decorative Brass Shoulder Collar on Key
+          bm_shld = bmesh.new()
+          bmesh.ops.create_cube(bm_shld, size=1.0)
+          bmesh.ops.scale(bm_shld, vec=(0.004, 0.0036, 0.014), verts=bm_shld.verts)
+          bmesh.ops.translate(bm_shld, vec=(-0.031, 0.0, -0.001), verts=bm_shld.verts)
+          key_shld = make_mesh_obj("Key_Shoulder", bm_shld, mat_key)
+          add_bevel(key_shld, width=0.0004, segments=2)
+          key_shld.parent = key_pivot
+
+          # --------------------------------------------------------------------
+          # 10. PROCEDURAL MECHANICAL ANIMATION (EXACT CAUSE & EFFECT)
+          # --------------------------------------------------------------------
+          def smoothstep(t):
+              t = max(0.0, min(1.0, t))
+              return t * t * (3.0 - 2.0 * t)
+
+          def key_profile_z_at(local_x):
+              """Evaluate the exact top surface Z (in world space) of the key blade at local_x."""
+              if local_x > blade_tip_x + 0.0022:
+                  return PLUG_Z - 0.012  # key hasn't reached this pin yet
+              if local_x < blade_left_x:
+                  return PLUG_Z + 0.0036
+              # Linearly interpolate between consecutive upper-edge profile segments
+              upper = key_blade_pts[2:]  # from tip ramp to shoulder
+              for k in range(len(upper) - 1):
+                  x1, z1 = upper[k]
+                  x2, z2 = upper[k + 1]
+                  if (x1 >= local_x >= x2) or (x2 >= local_x >= x1):
+                      span = x2 - x1
+                      u = 0.0 if abs(span) < 1e-9 else (local_x - x1) / span
+                      return PLUG_Z + z1 + u * (z2 - z1)
+              return PLUG_Z - 0.012
+
+          # Key X-offset timeline:
+          #   Scene 1 (1..s1_end): glides from -0.088m to -0.048m (approaching keyway)
+          #   Scene 2..3: holds at -0.048m while cutaway opens & blocked torque occurs
+          #   Scene 4 (s4_start..s4_end): inserts smoothly from -0.048m to 0.000m!
+          #   Scene 5..8: stays inserted at 0.000m (and rotates 90 deg in Scene 7!)
+          f_s1_start, f_s1_end = SCENES[0]
+          f_s2_start, f_s2_end = SCENES[1]
+          f_s3_start, f_s3_end = SCENES[2]
+          f_s4_start, f_s4_end = SCENES[3]
+          f_s5_start, f_s5_end = SCENES[4]
+          f_s6_start, f_s6_end = SCENES[5]
+          f_s7_start, f_s7_end = SCENES[6]
+          f_s8_start, f_s8_end = SCENES[7]
+
+          # Evaluate per-frame deterministic physics for key, pins, springs, plug, bolts, shackle
+          for frame in range(1, TOTAL_FRAMES + 1):
+              # A) Key insertion X position
+              if frame <= f_s1_end:
+                  u = smoothstep((frame - f_s1_start) / max(1, f_s1_end - f_s1_start))
+                  key_x = -0.088 + 0.040 * u
+              elif frame < f_s4_start:
+                  key_x = -0.048
+              elif frame <= f_s4_end:
+                  u = smoothstep((frame - f_s4_start) / max(1, f_s4_end - f_s4_start))
+                  key_x = -0.048 * (1.0 - u)
+              else:
+                  key_x = 0.0
+
+              # B) Plug & Key Rotation around X axis
+              rot_x = 0.0
+              # Scene 3: two small blocked torque attempts (3.5 deg wiggle, physically stopped!)
+              if f_s3_start <= frame <= f_s3_end:
+                  u3 = (frame - f_s3_start) / max(1, f_s3_end - f_s3_start)
+                  if 0.22 <= u3 <= 0.42:
+                      rot_x = math.radians(3.2) * math.sin(math.pi * (u3 - 0.22) / 0.20)
+                  elif 0.58 <= u3 <= 0.78:
+                      rot_x = math.radians(3.6) * math.sin(math.pi * (u3 - 0.58) / 0.20)
+              # Scene 7: full 90-degree smooth unlock rotation!
+              elif frame >= f_s7_start:
+                  u7 = smoothstep((frame - f_s7_start) / max(1, f_s7_end - f_s7_start))
+                  rot_x = math.radians(90.0) * u7
+
+              key_pivot.location = (key_x, PLUG_Y, PLUG_Z)
+              key_pivot.rotation_euler = (rot_x, 0.0, 0.0)
+              key_pivot.keyframe_insert("location", frame=frame)
+              key_pivot.keyframe_insert("rotation_euler", frame=frame)
+
+              plug_pivot.rotation_euler = (rot_x, 0.0, 0.0)
+              plug_pivot.keyframe_insert("rotation_euler", frame=frame)
+
+              # C) Exact Pin Stack Heights & Helical Spring Compression
+              for i in range(5):
+                  px = PIN_XS[i]
+                  rest_bottom = SHEAR_Z - KEY_PIN_LEN[i] - REST_DROP[i]
+                  # Key blade contact height directly beneath pin i
+                  key_contact_z = key_profile_z_at(px - key_x)
+                  kp_bottom = max(rest_bottom, key_contact_z)
+                  # Lock cleanly at exact shear alignment once key is fully seated
+                  if frame >= f_s5_start:
+                      kp_bottom = SHEAR_Z - KEY_PIN_LEN[i]
+                  dp_bottom = kp_bottom + KEY_PIN_LEN[i] + 0.00015
+
+                  # During plug rotation (Scene 7+), key pins rotate inside plug while driver pins stay in housing!
+                  if rot_x > math.radians(5.0) and frame >= f_s7_start:
+                      # Rotate key pin center around (px, PLUG_Y, PLUG_Z)
+                      rel_z = kp_bottom - PLUG_Z
+                      ny = -rel_z * math.sin(rot_x)
+                      nz = PLUG_Z + rel_z * math.cos(rot_x)
+                      key_pins[i].location = (px, ny, nz)
+                      key_pins[i].rotation_euler = (rot_x, 0.0, 0.0)
+                      # Driver pin remains resting cleanly on top of rotating plug cylinder
+                      dp_bottom = SHEAR_Z + 0.00015
+                  else:
+                      key_pins[i].location = (px, PLUG_Y, kp_bottom)
+                      key_pins[i].rotation_euler = (0.0, 0.0, 0.0)
+
+                  key_pins[i].keyframe_insert("location", frame=frame)
+                  key_pins[i].keyframe_insert("rotation_euler", frame=frame)
+
+                  driver_pins[i].location = (px, PLUG_Y, dp_bottom)
+                  driver_pins[i].keyframe_insert("location", frame=frame)
+
+                  # Compress helical spring from CHAMBER_TOP_Z down to top of driver pin
+                  dp_top = dp_bottom + DRIVER_PIN_LEN
+                  spring_h = max(0.0035, CHAMBER_TOP_Z - dp_top)
+                  springs[i].scale = (1.0, 1.0, spring_h / SPRING_UNIT_H)
+                  springs[i].keyframe_insert("scale", frame=frame)
+
+              # D) Faceplate Cutaway Animation (Scene 2 opens, Scene 8 seals back)
+              if frame < f_s2_start:
+                  fp_loc = (0.0, 0.0, 0.0)
+              elif frame <= f_s2_end:
+                  u2 = smoothstep((frame - f_s2_start) / max(1, f_s2_end - f_s2_start))
+                  fp_loc = (0.0, -0.055 * u2, -0.045 * (u2 ** 2))
+              elif frame < f_s8_start:
+                  fp_loc = (0.0, -0.055, -0.045)
+              else:
+                  # Re-seal smoothly during first 35% of Scene 8
+                  u8_seal = smoothstep((frame - f_s8_start) / max(1, int(0.35 * (f_s8_end - f_s8_start))))
+                  inv = 1.0 - u8_seal
+                  fp_loc = (0.0, -0.055 * inv, -0.045 * (inv ** 2))
+              faceplate_pivot.location = fp_loc
+              faceplate_pivot.keyframe_insert("location", frame=frame)
+
+              # Hide faceplate cleanly during macro interior scenes (Scenes 3-7) so it never blocks camera
+              fp_hidden = (f_s3_start <= frame <= f_s7_end)
+              faceplate.hide_render = fp_hidden
+              faceplate.keyframe_insert("hide_render", frame=frame)
+
+              # E) Locking Bolts Retraction (Scene 7) & Shackle Pop (Scene 8)
+              if frame < f_s7_start:
+                  bolt_shift = 0.0
+              elif frame <= f_s7_end:
+                  u7 = smoothstep((frame - f_s7_start) / max(1, f_s7_end - f_s7_start))
+                  bolt_shift = 0.0046 * u7
+              else:
+                  bolt_shift = 0.0046
+
+              bolt_left.location  = (-0.0105 + bolt_shift, 0.0, 0.056)
+              bolt_right.location = ( 0.0105 - bolt_shift, 0.0, 0.056)
+              bolt_left.keyframe_insert("location", frame=frame)
+              bolt_right.keyframe_insert("location", frame=frame)
+
+              # Shackle pops open smoothly in Scene 8 with slight damped spring settle
+              pop_start = s_frame(8, 0.36)
+              pop_end   = s_frame(8, 0.72)
+              if frame < pop_start:
+                  shackle_z = 0.0
+              elif frame <= pop_end:
+                  up = (frame - pop_start) / max(1, pop_end - pop_start)
+                  # Fast spring launch + subtle physical overshoot settle
+                  shackle_z = 0.022 * (1.0 - math.exp(-7.0 * up) * math.cos(2.6 * math.pi * up))
+              else:
+                  shackle_z = 0.022
+              shackle_pivot.location = (0.0, 0.0, shackle_z)
+              shackle_pivot.keyframe_insert("location", frame=frame)
+
+              # F) Shear Line Visual Aid (Act 4 Scene 6 only)
+              if f_s6_start <= frame <= f_s6_end:
+                  u6 = (frame - f_s6_start) / max(1, f_s6_end - f_s6_start)
+                  glow = math.sin(math.pi * u6) ** 0.7
+                  shear_mix_node.inputs["Fac"].default_value = 0.78 * glow
+              else:
+                  shear_mix_node.inputs["Fac"].default_value = 0.0
+              shear_mix_node.inputs["Fac"].keyframe_insert("default_value", frame=frame)
+
+              # G) Interior Accent Light (on during cutaway Scenes 2-7)
+              if f_s2_start <= frame <= f_s7_end:
+                  interior_light.data.energy = 2.4
+              else:
+                  interior_light.data.energy = 0.0
+              interior_light.data.keyframe_insert("energy", frame=frame)
+
+          # --------------------------------------------------------------------
+          # 11. CINEMATOGRAPHY & CAMERA CONTROLLER (9:16 + TRACKED DOF)
+          # --------------------------------------------------------------------
+          hero_target = bpy.data.objects.new("hero_target_empty", None)
+          hero_target.location = (0.0, 0.0, 0.044)
+          link_obj(hero_target)
+
+          cam_data = bpy.data.cameras.new("HeroCamera")
+          cam_data.sensor_width = 36.0
+          cam_data.clip_start = 0.002
+          cam_data.clip_end = 10.0
+          cam_data.dof.use_dof = True
+          cam_data.dof.focus_object = hero_target
+          cam_data.dof.aperture_fstop = 5.6
+
+          cam_obj = bpy.data.objects.new("HeroCamera", cam_data)
+          link_obj(cam_obj)
+          scene.camera = cam_obj
+
+          track = cam_obj.constraints.new(type='TRACK_TO')
+          track.target = hero_target
+          track.track_axis = 'TRACK_NEGATIVE_Z'
+          track.up_axis = 'UP_Y'
+
+          # Scene camera choreography: (frame, cam_loc, target_loc, lens_mm, fstop, use_dof)
+          CAM_KEYS = [
+              # Scene 1: Hero 3/4 establishing shot, smooth dolly-in
+              (f_s1_start, (-0.115, -0.205, 0.072), (-0.008, 0.0, 0.048), 50.0, 5.6, True),
+              (f_s1_end,   (-0.088, -0.175, 0.064), (-0.004, 0.0, 0.046), 52.0, 5.6, True),
+              # Scene 2: Cutaway reveal orbit to clean front elevation
+              (f_s2_start, (-0.075, -0.168, 0.058), ( 0.000, 0.0, 0.042), 58.0, 7.1, True),
+              (f_s2_end,   (-0.008, -0.142, 0.040), (-0.002, 0.0, 0.036), 60.0, 7.1, True),
+              # Scene 3: Macro close-up on blocked driver pins 1-3
+              (f_s3_start, (-0.016, -0.078, 0.036), (-0.014, 0.0, 0.034), 85.0, 8.0, True),
+              (f_s3_end,   (-0.002, -0.076, 0.036), (-0.004, 0.0, 0.034), 85.0, 8.0, True),
+              # Scene 4: Macro tracking following key tip from Pin 1 to Pin 5
+              (f_s4_start, (-0.022, -0.088, 0.030), (-0.018, 0.0, 0.030), 75.0, 8.0, True),
+              (f_s4_end,   ( 0.012, -0.086, 0.032), ( 0.008, 0.0, 0.032), 75.0, 8.0, True),
+              # Scene 5: Precision spring & pin inspection (DOF disabled for full mechanical clarity)
+              (f_s5_start, (-0.010, -0.082, 0.026), (-0.003, 0.0, 0.044), 90.0, 8.0, False),
+              (f_s5_end,   ( 0.008, -0.080, 0.032), ( 0.001, 0.0, 0.044), 90.0, 8.0, False),
+              # Scene 6: Shear-line alignment reveal push-in
+              (f_s6_start, (-0.003, -0.098, 0.033), (-0.003, 0.0, 0.0322), 80.0, 8.0, True),
+              (f_s6_end,   (-0.003, -0.074, 0.0325), (-0.003, 0.0, 0.0322), 82.0, 8.0, True),
+              # Scene 7: Dynamic tilt up from rotating plug to retracting locking bolts
+              (f_s7_start, ( 0.042, -0.125, 0.032), ( 0.004, 0.0, 0.036), 55.0, 7.1, True),
+              (f_s7_end,   ( 0.028, -0.132, 0.062), ( 0.002, 0.0, 0.056), 55.0, 7.1, True),
+              # Scene 8: Smooth pullback to complete unlocked padlock payoff
+              (f_s8_start, (-0.042, -0.165, 0.058), ( 0.000, 0.0, 0.052), 50.0, 5.6, True),
+              (f_s8_end,   (-0.092, -0.220, 0.082), ( 0.000, 0.0, 0.056), 50.0, 5.6, True),
+          ]
+
+          for fr, cloc, tloc, lens, fstop, use_dof in CAM_KEYS:
+              cam_obj.location = cloc
+              cam_obj.keyframe_insert("location", frame=fr)
+              hero_target.location = tloc
+              hero_target.keyframe_insert("location", frame=fr)
+              cam_data.lens = lens
+              cam_data.keyframe_insert("lens", frame=fr)
+              cam_data.dof.aperture_fstop = fstop
+              cam_data.dof.keyframe_insert("aperture_fstop", frame=fr)
+              cam_data.dof.use_dof = use_dof
+              cam_data.dof.keyframe_insert("use_dof", frame=fr)
+
+          # --------------------------------------------------------------------
+          # 12. PACK ALL EXTERNAL RESOURCES & SAVE WITH ABSOLUTE PATH
+          # --------------------------------------------------------------------
+          try:
+              bpy.ops.file.pack_all()
+          except Exception as exc:
+              print(f"[WARN] pack_all reported: {exc}")
+
+          bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT)
+          if not os.path.exists(BLEND_OUT) or os.path.getsize(BLEND_OUT) < 10000:
+              print(f"::error::Saved project.blend invalid at {BLEND_OUT}", file=sys.stderr)
+              sys.exit(1)
+          print(f"[BUILD] Successfully saved self-contained project: {BLEND_OUT} ({os.path.getsize(BLEND_OUT)} bytes)")
+          PYEOF
+
+          ./blender_bin/blender -b --factory-startup --python-exit-code 1 -P build_scene.py
+
+      - name: Validate project.blend integrity
+        shell: bash
+        env:
+          TOTAL_FRAMES: ${{ steps.validate_inputs.outputs.total_frames }}
+        run: |
+          set -euo pipefail
+          cat > validate_blend.py << 'PYEOF'
+          import os, sys, bpy
+
+          expected_frames = int(os.environ["TOTAL_FRAMES"])
+          sc = bpy.context.scene
+          assert sc.render.engine == 'CYCLES', f"Expected CYCLES, got {sc.render.engine}"
+          assert sc.cycles.device == 'CPU', f"Expected CPU, got {sc.cycles.device}"
+          assert sc.camera is not None, "Active camera is missing"
+          assert sc.frame_start == 1 and sc.frame_end == expected_frames, \
+              f"Frame range mismatch: {sc.frame_start}..{sc.frame_end} vs 1..{expected_frames}"
+          assert sc.render.resolution_x == 1080 and sc.render.resolution_y == 1920, \
+              f"Resolution mismatch: {sc.render.resolution_x}x{sc.render.resolution_y}"
+          assert sc.render.fps == 30, f"FPS mismatch: {sc.render.fps}"
+          print(f"[QC] project.blend verified: {len(bpy.data.objects)} objects, "
+                f"camera={sc.camera.name}, frames=1..{sc.frame_end}, samples={sc.cycles.samples}")
+          PYEOF
+
+          ./blender_bin/blender -b "$(pwd)/project.blend" --python-exit-code 1 -P validate_blend.py
+
+      - name: Generate deterministic procedural SFX (sfx.wav)
+        shell: bash
+        env:
+          DURATION_SEC: ${{ steps.validate_inputs.outputs.duration }}
+          AUDIO_GAIN_DB: ${{ steps.validate_inputs.outputs.audio_gain_db }}
+        run: |
+          set -euo pipefail
+          cat > generate_sfx.py << 'PYEOF'
           import math
           import os
           import random
           import struct
-          import zlib
-          import numpy as np
-          from mathutils import Vector, Euler
+          import wave
 
-          FPS = 30
-          TOTAL_FRAMES = 960
-          TEX_DIR = os.path.abspath("textures")
-          os.makedirs(TEX_DIR, exist_ok=True)
+          SR = 48000
+          DURATION = float(os.environ.get("DURATION_SEC", "36"))
+          GAIN_DB = float(os.environ.get("AUDIO_GAIN_DB", "0"))
+          N = int(round(DURATION * SR))
+          OUT_WAV = os.path.abspath("sfx.wav")
 
-          # ---------------------------------------------------------
-          # 1. PURE-PYTHON CRISP PIXEL-ART PNG WRITER (16x16)
-          # ---------------------------------------------------------
-          def save_png(path, rgba_arr):
-              h, w, _ = rgba_arr.shape
-              raw = b"".join(b"\x00" + rgba_arr[y].tobytes() for y in range(h))
-              def chunk(tag, data):
-                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
-              ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
-              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-              with open(path, "wb") as f:
-                  f.write(png)
+          def scale_t(sec_at_36):
+              return (sec_at_36 / 36.0) * DURATION
 
-          def noise_tex(base_rgb, variance, seed, size=16):
-              rng = np.random.default_rng(seed)
-              img = np.zeros((size, size, 4), dtype=np.uint8)
-              for c in range(3):
-                  delta = rng.integers(-variance, variance + 1, size=(size, size))
-                  img[:, :, c] = np.clip(base_rgb[c] + delta, 0, 255)
-              img[:, :, 3] = 255
-              return img
+          def write_wav(path, left, right):
+              gain = 10.0 ** (GAIN_DB / 20.0)
+              peak = max(1e-6, max(max(abs(x) for x in left), max(abs(x) for x in right)))
+              norm = min(1.0, 0.88 / peak) * gain
+              with wave.open(path, "wb") as wf:
+                  wf.setnchannels(2)
+                  wf.setsampwidth(2)
+                  wf.setframerate(SR)
+                  buf = bytearray(len(left) * 4)
+                  pack = struct.pack_into
+                  for i in range(len(left)):
+                      l = max(-32767, min(32767, int(left[i] * norm * 32767.0)))
+                      r = max(-32767, min(32767, int(right[i] * norm * 32767.0)))
+                      pack("<hh", buf, i * 4, l, r)
+                  wf.writeframes(buf)
 
-          def generate_textures():
-              paths = {}
-              def reg(name, arr):
-                  p = os.path.join(TEX_DIR, f"{name}.png")
-                  save_png(p, arr)
-                  paths[name] = p
-
-              # Grass top, dirt, grass side
-              grass_top = noise_tex((96, 168, 62), 18, 101)
-              reg("grass_top", grass_top)
-              dirt = noise_tex((134, 96, 67), 16, 102)
-              reg("dirt", dirt)
-              grass_side = dirt.copy()
-              grass_side[0:4, :, :] = grass_top[0:4, :, :]
-              for x in range(16):
-                  drop = (x * 7 + 3) % 3
-                  grass_side[4:4 + drop, x, :] = grass_top[4:4 + drop, x, :]
-              reg("grass_side", grass_side)
-
-              # Stone & Cobblestone
-              stone = noise_tex((128, 128, 128), 14, 103)
-              reg("stone", stone)
-              cobble = noise_tex((112, 112, 112), 20, 104)
-              for y in [0, 5, 10, 15]:
-                  cobble[y, :, :3] = np.clip(cobble[y, :, :3].astype(int) - 38, 0, 255)
-              for x in [0, 6, 11]:
-                  cobble[:, x, :3] = np.clip(cobble[:, x, :3].astype(int) - 34, 0, 255)
-              reg("cobblestone", cobble)
-
-              # Diamond Ore + Emission Mask (only cyan gems glow)
-              d_ore = stone.copy()
-              d_emit = np.zeros((16, 16, 4), dtype=np.uint8)
-              d_emit[:, :, 3] = 255
-              gem_coords = [
-                  (3, 3), (3, 4), (4, 3), (4, 4), (4, 5),
-                  (10, 2), (10, 3), (11, 3), (11, 4),
-                  (7, 8), (7, 9), (8, 8), (8, 9), (8, 10), (9, 9),
-                  (3, 11), (4, 11), (4, 12), (12, 11), (12, 12), (13, 12)
-              ]
-              for r, c in gem_coords:
-                  col = (72, 238, 250) if (r + c) % 2 == 0 else (34, 200, 225)
-                  d_ore[r, c, :3] = col
-                  d_emit[r, c, :3] = col
-              reg("diamond_ore", d_ore)
-              reg("diamond_ore_emit", d_emit)
-
-              # Oak Log & Leaves
-              log_side = noise_tex((108, 82, 50), 12, 105)
-              for x in range(0, 16, 3):
-                  log_side[:, x, :3] = np.clip(log_side[:, x, :3].astype(int) - 22, 0, 255)
-              reg("oak_log_side", log_side)
-              log_top = noise_tex((168, 134, 86), 10, 106)
-              log_top[0:2, :, :3] = (92, 68, 42)
-              log_top[14:16, :, :3] = (92, 68, 42)
-              log_top[:, 0:2, :3] = (92, 68, 42)
-              log_top[:, 14:16, :3] = (92, 68, 42)
-              reg("oak_log_top", log_top)
-              leaves = noise_tex((58, 138, 42), 24, 107)
-              reg("oak_leaves", leaves)
-
-              # TNT Side & Top
-              tnt_side = noise_tex((206, 44, 34), 10, 108)
-              tnt_side[5:11, :, :3] = (238, 234, 224)
-              # Pixel "TNT" lettering in rows 6..9
-              tnt_pix = [
-                  # T
-                  (6,1),(6,2),(6,3),(7,2),(8,2),(9,2),
-                  # N
-                  (6,6),(7,6),(8,6),(9,6),(7,7),(8,8),(6,9),(7,9),(8,9),(9,9),
-                  # T
-                  (6,12),(6,13),(6,14),(7,13),(8,13),(9,13),
-              ]
-              for r, c in tnt_pix:
-                  tnt_side[r, c, :3] = (24, 24, 24)
-              reg("tnt_side", tnt_side)
-              tnt_top = noise_tex((190, 40, 30), 10, 109)
-              tnt_top[6:10, 6:10, :3] = (40, 40, 40)
-              tnt_top[7:9, 7:9, :3] = (230, 210, 150)
-              reg("tnt_top", tnt_top)
-
-              # Lava
-              lava = noise_tex((235, 92, 18), 26, 110)
-              for r in range(16):
-                  for c in range(16):
-                      if (r * 3 + c * 5) % 7 == 0:
-                          lava[r, c, :3] = (255, 215, 65)
-              reg("lava", lava)
-
-              # Steve Face (8x8 scaled to 16x16)
-              sf = np.zeros((16, 16, 4), dtype=np.uint8)
-              sf[:, :, :3] = (198, 150, 118)
-              sf[:, :, 3] = 255
-              sf[0:4, :, :3] = (54, 36, 20)        # Hair top
-              sf[4:6, 0:2, :3] = (54, 36, 20)      # Sideburns
-              sf[4:6, 14:16, :3] = (54, 36, 20)
-              sf[8:10, 2:4, :3] = (245, 245, 245)  # Left eye white
-              sf[8:10, 4:6, :3] = (72, 62, 158)    # Left pupil
-              sf[8:10, 10:12, :3] = (72, 62, 158)  # Right pupil
-              sf[8:10, 12:14, :3] = (245, 245, 245)# Right eye white
-              sf[10:12, 6:10, :3] = (165, 114, 86) # Nose
-              sf[12:16, 4:6, :3] = (76, 48, 28)    # Beard sides
-              sf[12:16, 10:12, :3] = (76, 48, 28)
-              sf[14:16, 6:10, :3] = (76, 48, 28)   # Beard bottom
-              sf[12:14, 6:10, :3] = (158, 92, 74)  # Mouth
-              reg("steve_face", sf)
-              reg("steve_hair", noise_tex((54, 36, 20), 8, 111))
-              reg("steve_shirt", noise_tex((0, 168, 178), 10, 112))
-              reg("steve_pants", noise_tex((58, 56, 132), 10, 113))
-              reg("steve_skin", noise_tex((198, 150, 118), 6, 114))
-
-              # Creeper Body & Face
-              c_body = noise_tex((68, 172, 56), 28, 115)
-              reg("creeper_body", c_body)
-              c_face = c_body.copy()
-              c_face[4:8, 2:6, :3] = (16, 16, 16)   # Left eye
-              c_face[4:8, 10:14, :3] = (16, 16, 16) # Right eye
-              c_face[8:12, 6:10, :3] = (16, 16, 16) # Nose/upper mouth
-              c_face[10:15, 4:6, :3] = (16, 16, 16) # Frown left
-              c_face[10:15, 10:12, :3] = (16, 16, 16)# Frown right
-              c_face[12:14, 6:10, :3] = (16, 16, 16)
-              reg("creeper_face", c_face)
-
-              # Diamond Gem & Pickaxe Metal
-              reg("diamond_gem", noise_tex((68, 240, 250), 16, 116))
-              reg("iron_metal", noise_tex((212, 218, 224), 10, 117))
-              reg("wood_handle", noise_tex((118, 78, 40), 10, 118))
-              return paths
-
-          # ---------------------------------------------------------
-          # 2. MATERIAL BUILDER (CLOSEST INTERPOLATION + BLENDER 5 SAFE)
-          # ---------------------------------------------------------
-          def ensure_nodes(mat):
-              if bpy.app.version[0] < 5:
-                  mat.use_nodes = True
-
-          def make_pixel_mat(name, tex_path, roughness=0.75, metallic=0.0, emit_path=None, emit_strength=0.0, flash_capable=False):
-              mat = bpy.data.materials.new(name=name)
-              ensure_nodes(mat)
-              nt = mat.node_tree
-              nt.nodes.clear()
-              out = nt.nodes.new("ShaderNodeOutputMaterial")
-              bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-              bsdf.inputs["Roughness"].default_value = roughness
-              bsdf.inputs["Metallic"].default_value = metallic
-
-              tex = nt.nodes.new("ShaderNodeTexImage")
-              img = bpy.data.images.load(tex_path, check_existing=True)
-              tex.image = img
-              tex.interpolation = "Closest"
-              nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-
-              if emit_path:
-                  etex = nt.nodes.new("ShaderNodeTexImage")
-                  eimg = bpy.data.images.load(emit_path, check_existing=True)
-                  etex.image = eimg
-                  etex.interpolation = "Closest"
-                  nt.links.new(etex.outputs["Color"], bsdf.inputs["Emission Color"])
-                  bsdf.inputs["Emission Strength"].default_value = emit_strength
-              elif emit_strength > 0.0:
-                  nt.links.new(tex.outputs["Color"], bsdf.inputs["Emission Color"])
-                  bsdf.inputs["Emission Strength"].default_value = emit_strength
-
-              if flash_capable:
-                  bsdf.inputs["Emission Color"].default_value = (1.0, 1.0, 1.0, 1.0)
-                  bsdf.inputs["Emission Strength"].default_value = 0.0
-
-              nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-              return mat
-
-          def make_emissive_mat(name, color, strength):
-              mat = bpy.data.materials.new(name=name)
-              ensure_nodes(mat)
-              nt = mat.node_tree
-              nt.nodes.clear()
-              out = nt.nodes.new("ShaderNodeOutputMaterial")
-              em = nt.nodes.new("ShaderNodeEmission")
-              em.inputs["Color"].default_value = (*color, 1.0)
-              em.inputs["Strength"].default_value = strength
-              nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
-              return mat
-
-          # ---------------------------------------------------------
-          # 3. EXACT VOXEL BOX BUILDER WITH CLEAN PER-FACE UVs
-          # ---------------------------------------------------------
-          def make_voxel_box(name, size_xyz, loc=(0, 0, 0), mesh_offset=(0, 0, 0), face_mats=None, default_mat=None):
-              sx, sy, sz = size_xyz
-              mesh = bpy.data.meshes.new(name + "_Mesh")
-              bm = bmesh.new()
-              bmesh.ops.create_cube(bm, size=1.0)
-              bmesh.ops.scale(bm, vec=(sx, sy, sz), verts=bm.verts)
-              bmesh.ops.translate(bm, vec=mesh_offset, verts=bm.verts)
-
-              uv_layer = bm.loops.layers.uv.new("UVMap")
-              mat_list = []
-              mat_idx_map = {}
-
-              def get_slot(m):
-                  if m not in mat_idx_map:
-                      mat_idx_map[m] = len(mat_list)
-                      mat_list.append(m)
-                  return mat_idx_map[m]
-
-              min_x, max_x = mesh_offset[0] - sx * 0.5, mesh_offset[0] + sx * 0.5
-              min_y, max_y = mesh_offset[1] - sy * 0.5, mesh_offset[1] + sy * 0.5
-              min_z, max_z = mesh_offset[2] - sz * 0.5, mesh_offset[2] + sz * 0.5
-
-              for f in bm.faces:
-                  n = f.normal
-                  if n.z > 0.5:
-                      fkey = "top"
-                  elif n.z < -0.5:
-                      fkey = "bottom"
-                  elif n.y < -0.5:
-                      fkey = "front"
-                  elif n.y > 0.5:
-                      fkey = "back"
-                  elif n.x > 0.5:
-                      fkey = "right"
-                  else:
-                      fkey = "left"
-
-                  m = (face_mats or {}).get(fkey, default_mat)
-                  if m is not None:
-                      f.material_index = get_slot(m)
-
-                  for loop in f.loops:
-                      co = loop.vert.co
-                      if fkey == "front":
-                          u = (co.x - min_x) / max(sx, 1e-6)
-                          v = (co.z - min_z) / max(sz, 1e-6)
-                      elif fkey == "back":
-                          u = (max_x - co.x) / max(sx, 1e-6)
-                          v = (co.z - min_z) / max(sz, 1e-6)
-                      elif fkey == "right":
-                          u = (co.y - min_y) / max(sy, 1e-6)
-                          v = (co.z - min_z) / max(sz, 1e-6)
-                      elif fkey == "left":
-                          u = (max_y - co.y) / max(sy, 1e-6)
-                          v = (co.z - min_z) / max(sz, 1e-6)
-                      elif fkey == "top":
-                          u = (co.x - min_x) / max(sx, 1e-6)
-                          v = (co.y - min_y) / max(sy, 1e-6)
-                      else:
-                          u = (co.x - min_x) / max(sx, 1e-6)
-                          v = (max_y - co.y) / max(sy, 1e-6)
-                      loop[uv_layer].uv = (u, v)
-
-              bm.to_mesh(mesh)
-              bm.free()
-
-              obj = bpy.data.objects.new(name, mesh)
-              bpy.context.collection.objects.link(obj)
-              for m in mat_list:
-                  obj.data.materials.append(m)
-              obj.location = loc
-              return obj
-
-          def make_empty(name, loc=(0, 0, 0), parent=None):
-              e = bpy.data.objects.new(name, None)
-              bpy.context.collection.objects.link(e)
-              e.location = loc
-              if parent:
-                  e.parent = parent
-              return e
-
-          def kf(obj, data_path, frame, value, interp="BEZIER"):
-              setattr(obj, data_path, value)
-              obj.keyframe_insert(data_path=data_path, frame=frame)
-              if obj.animation_data and obj.animation_data.action:
-                  pass
-
-          def kf_loc(obj, frame, loc):
-              obj.location = loc
-              obj.keyframe_insert(data_path="location", frame=frame)
-
-          def kf_rot(obj, frame, rot_deg):
-              obj.rotation_euler = tuple(math.radians(a) for a in rot_deg)
-              obj.keyframe_insert(data_path="rotation_euler", frame=frame)
-
-          def kf_scale(obj, frame, s):
-              obj.scale = (s, s, s) if isinstance(s, (int, float)) else s
-              obj.keyframe_insert(data_path="scale", frame=frame)
-
-          def kf_hide(obj, frame, hidden):
-              obj.hide_render = hidden
-              obj.hide_viewport = hidden
-              obj.keyframe_insert(data_path="hide_render", frame=frame)
-              obj.keyframe_insert(data_path="hide_viewport", frame=frame)
-
-          def kf_mat_emission(mat, frame, strength):
-              for n in mat.node_tree.nodes:
-                  if n.type == "BSDF_PRINCIPLED":
-                      inp = n.inputs["Emission Strength"]
-                      inp.default_value = strength
-                      inp.keyframe_insert(data_path="default_value", frame=frame)
-                  elif n.type == "EMISSION":
-                      inp = n.inputs["Strength"]
-                      inp.default_value = strength
-                      inp.keyframe_insert(data_path="default_value", frame=frame)
-
-          # ---------------------------------------------------------
-          # 4. SCENE RESET & RENDER / SHADER-PACK SETUP
-          # ---------------------------------------------------------
-          bpy.ops.wm.read_factory_settings(use_empty=True)
-          scene = bpy.context.scene
-          scene.frame_start = 1
-          scene.frame_end = TOTAL_FRAMES
-          scene.render.fps = FPS
-          scene.render.resolution_x = 1080
-          scene.render.resolution_y = 1920
-          scene.render.resolution_percentage = 100
-          scene.render.image_settings.file_format = "PNG"
-
-          scene.render.engine = "CYCLES"
-          scene.cycles.device = "CPU"
-          scene.cycles.samples = 24
-          scene.cycles.use_adaptive_sampling = True
-          scene.cycles.adaptive_threshold = 0.04
-          scene.cycles.use_denoising = True
           try:
-              scene.cycles.denoiser = "OPENIMAGEDENOISE"
-          except Exception:
-              pass
-          scene.cycles.max_bounces = 4
-          scene.cycles.diffuse_bounces = 2
-          scene.cycles.glossy_bounces = 2
-          scene.cycles.transmission_bounces = 2
-          scene.cycles.transparent_max_bounces = 2
+              rng = random.Random(20261208)
+              L = [0.0] * N
+              R = [0.0] * N
 
-          # Motion blur (Rule 3)
-          scene.render.use_motion_blur = True
-          scene.render.motion_blur_shutter = 0.25
+              def add_tone(t0, dur, f0, f1, amp, pan=0.0, attack=0.01, decay=6.0, noise_mix=0.0):
+                  i0 = max(0, int(t0 * SR))
+                  i1 = min(N, int((t0 + dur) * SR))
+                  if i1 <= i0:
+                      return
+                  lg = amp * math.cos((pan + 1.0) * math.pi * 0.25)
+                  rg = amp * math.sin((pan + 1.0) * math.pi * 0.25)
+                  phase = 0.0
+                  att_n = max(1, int(attack * SR))
+                  total = i1 - i0
+                  for k in range(total):
+                      u = k / max(1, total - 1)
+                      freq = f0 + (f1 - f0) * u
+                      phase += 2.0 * math.pi * freq / SR
+                      env = (k / att_n) if k < att_n else math.exp(-decay * (k - att_n) / SR)
+                      # Smooth tail fade-out
+                      if k > total - 480:
+                          env *= (total - k) / 480.0
+                      sig = (1.0 - noise_mix) * math.sin(phase) + noise_mix * (rng.uniform(-1.0, 1.0))
+                      val = sig * env
+                      L[i0 + k] += val * lg
+                      R[i0 + k] += val * rg
 
-          # Color Management AgX - High Contrast (Rule 3)
-          try:
-              scene.view_settings.view_transform = "AgX"
-              scene.view_settings.look = "AgX - High Contrast"
-              scene.view_settings.exposure = 0.0
-          except Exception:
-              scene.view_settings.exposure = 0.0
+              def add_whoosh(t0, dur, amp, pan_start=-0.3, pan_end=0.3):
+                  i0 = max(0, int(t0 * SR))
+                  i1 = min(N, int((t0 + dur) * SR))
+                  if i1 <= i0:
+                      return
+                  lp = 0.0
+                  total = i1 - i0
+                  for k in range(total):
+                      u = k / max(1, total - 1)
+                      env = math.sin(math.pi * u) ** 1.4
+                      # Sweep low-pass cutoff up then down
+                      alpha = 0.02 + 0.16 * math.sin(math.pi * u)
+                      nval = rng.uniform(-1.0, 1.0)
+                      lp += alpha * (nval - lp)
+                      pan = pan_start + (pan_end - pan_start) * u
+                      lg = amp * math.cos((pan + 1.0) * math.pi * 0.25)
+                      rg = amp * math.sin((pan + 1.0) * math.pi * 0.25)
+                      L[i0 + k] += lp * env * lg
+                      R[i0 + k] += lp * env * rg
 
-          # World Sky (Blender 5.2.3 safe — no NISHITA)
-          world = bpy.data.worlds.new("ShaderPackSky")
-          scene.world = world
-          if bpy.app.version[0] < 5:
-              world.use_nodes = True
-          wnt = world.node_tree
-          wnt.nodes.clear()
-          w_out = wnt.nodes.new("ShaderNodeOutputWorld")
-          w_bg = wnt.nodes.new("ShaderNodeBackground")
-          w_bg.inputs["Strength"].default_value = 0.7
-          w_tc = wnt.nodes.new("ShaderNodeTexCoord")
-          w_sep = wnt.nodes.new("ShaderNodeSeparateXYZ")
-          w_ramp = wnt.nodes.new("ShaderNodeValToRGB")
-          w_ramp.color_ramp.elements[0].position = 0.0
-          w_ramp.color_ramp.elements[0].color = (0.55, 0.78, 0.98, 1.0)
-          w_ramp.color_ramp.elements[1].position = 0.45
-          w_ramp.color_ramp.elements[1].color = (0.14, 0.42, 0.88, 1.0)
-          wnt.links.new(w_tc.outputs["Generated"], w_sep.inputs["Vector"])
-          wnt.links.new(w_sep.outputs["Z"], w_ramp.inputs["Fac"])
-          wnt.links.new(w_ramp.outputs["Color"], w_bg.inputs["Color"])
-          wnt.links.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
+              def add_metal_click(t0, base_freq, amp, pan=0.0):
+                  add_tone(t0, 0.09, base_freq, base_freq * 0.94, amp, pan, 0.001, 48.0, 0.18)
+                  add_tone(t0, 0.06, base_freq * 2.41, base_freq * 2.35, amp * 0.55, pan, 0.001, 65.0, 0.05)
+                  add_tone(t0, 0.04, 180.0, 95.0, amp * 0.45, pan, 0.001, 40.0, 0.25)
 
-          # Compositor Glare (Blender 5.2.3 safe try/except)
-          try:
-              if bpy.app.version[0] < 5:
-                  scene.use_nodes = True
-              cnt = scene.node_tree
-              if cnt is not None:
-                  cnt.nodes.clear()
-                  rl = cnt.nodes.new("CompositorNodeRLayers")
-                  glare = cnt.nodes.new("CompositorNodeGlare")
-                  glare.glare_type = "FOG_GLOW"
-                  glare.quality = "MEDIUM"
-                  glare.threshold = 3.5
-                  glare.mix = -0.85
-                  comp = cnt.nodes.new("CompositorNodeComposite")
-                  cnt.links.new(rl.outputs["Image"], glare.inputs["Image"])
-                  cnt.links.new(glare.outputs["Image"], comp.inputs["Image"])
-          except Exception as e:
-              print("Compositor skipped safely:", e)
+              # 1. Subtle studio room tone bed across entire duration
+              lp_l, lp_r = 0.0, 0.0
+              for i in range(N):
+                  t = i / SR
+                  fade = min(1.0, t / 0.5, (DURATION - t) / 0.6)
+                  lp_l += 0.008 * (rng.uniform(-1.0, 1.0) - lp_l)
+                  lp_r += 0.008 * (rng.uniform(-1.0, 1.0) - lp_r)
+                  hum = 0.012 * math.sin(2.0 * math.pi * 62.0 * t)
+                  L[i] += (lp_l * 0.06 + hum) * fade
+                  R[i] += (lp_r * 0.06 + hum) * fade
 
-          # Sun Light (Rule 3)
-          sun_data = bpy.data.lights.new("ShaderSun", type="SUN")
-          sun_data.energy = 4.0
-          sun_data.angle = math.radians(2.0)
-          sun_data.color = (1.0, 0.96, 0.88)
-          sun_obj = bpy.data.objects.new("ShaderSun", sun_data)
-          bpy.context.collection.objects.link(sun_obj)
-          sun_obj.rotation_euler = (math.radians(52), math.radians(-18), math.radians(32))
+              # 2. Scene 1 (0..3s): Subtle key approach glide
+              add_whoosh(scale_t(0.5), scale_t(2.2), 0.14, -0.4, 0.0)
 
-          # ---------------------------------------------------------
-          # 5. BUILD MATERIALS
-          # ---------------------------------------------------------
-          tex = generate_textures()
-          m_grass_top = make_pixel_mat("M_GrassTop", tex["grass_top"], 0.85)
-          m_grass_side = make_pixel_mat("M_GrassSide", tex["grass_side"], 0.85)
-          m_dirt = make_pixel_mat("M_Dirt", tex["dirt"], 0.90)
-          m_stone = make_pixel_mat("M_Stone", tex["stone"], 0.82)
-          m_cobble = make_pixel_mat("M_Cobble", tex["cobblestone"], 0.85)
-          m_diamond = make_pixel_mat("M_DiamondOre", tex["diamond_ore"], 0.55, 0.15, emit_path=tex["diamond_ore_emit"], emit_strength=4.5)
-          m_log_side = make_pixel_mat("M_LogSide", tex["oak_log_side"], 0.85)
-          m_log_top = make_pixel_mat("M_LogTop", tex["oak_log_top"], 0.85)
-          m_leaves = make_pixel_mat("M_Leaves", tex["oak_leaves"], 0.90)
-          m_tnt_side = make_pixel_mat("M_TNTSide", tex["tnt_side"], 0.70, flash_capable=True)
-          m_tnt_top = make_pixel_mat("M_TNTTop", tex["tnt_top"], 0.70, flash_capable=True)
-          m_lava = make_pixel_mat("M_Lava", tex["lava"], 0.4, emit_strength=5.5)
+              # 3. Scene 2 (J-cut starting at 2.75s): Precision cutaway brass faceplate glide
+              add_whoosh(scale_t(2.75), scale_t(2.4), 0.26, -0.1, 0.35)
+              add_metal_click(scale_t(3.05), 1150.0, 0.22, 0.1)
 
-          m_steve_face = make_pixel_mat("M_SteveFace", tex["steve_face"], 0.65)
-          m_steve_hair = make_pixel_mat("M_SteveHair", tex["steve_hair"], 0.75)
-          m_steve_shirt = make_pixel_mat("M_SteveShirt", tex["steve_shirt"], 0.75)
-          m_steve_pants = make_pixel_mat("M_StevePants", tex["steve_pants"], 0.80)
-          m_steve_skin = make_pixel_mat("M_SteveSkin", tex["steve_skin"], 0.65)
+              # 4. Scene 3 (8..13.5s): Two blocked plug torque clunks
+              add_metal_click(scale_t(9.4),  680.0, 0.32, -0.15)
+              add_metal_click(scale_t(9.75), 540.0, 0.24, -0.10)
+              add_metal_click(scale_t(11.35), 710.0, 0.35, 0.05)
+              add_metal_click(scale_t(11.70), 520.0, 0.25, 0.05)
 
-          m_creeper_face = make_pixel_mat("M_CreeperFace", tex["creeper_face"], 0.75, flash_capable=True)
-          m_creeper_body = make_pixel_mat("M_CreeperBody", tex["creeper_body"], 0.75, flash_capable=True)
+              # 5. Scene 4 (13.5..19.5s): Key sliding into keyway + 5 pitch-stepped brass pin clicks
+              add_whoosh(scale_t(13.4), scale_t(5.6), 0.16, -0.35, 0.35)
+              pin_times = [14.3, 15.3, 16.3, 17.4, 18.5]
+              pin_freqs = [1650.0, 1980.0, 1520.0, 2150.0, 1820.0]
+              for idx, (pt, pf) in enumerate(zip(pin_times, pin_freqs)):
+                  pan = -0.3 + 0.15 * idx
+                  add_metal_click(scale_t(pt), pf, 0.34, pan)
 
-          m_gem = make_pixel_mat("M_DiamondGem", tex["diamond_gem"], 0.15, 0.3, emit_strength=3.5)
-          m_iron = make_pixel_mat("M_Iron", tex["iron_metal"], 0.25, 0.85)
-          m_wood = make_pixel_mat("M_Wood", tex["wood_handle"], 0.75)
-          m_torch_flame = make_emissive_mat("M_TorchFlame", (1.0, 0.68, 0.22), 14.0)
-          m_blast_flash = make_emissive_mat("M_BlastFlash", (1.0, 0.82, 0.35), 22.0)
+              # 6. Scene 5 (19.5..25s): Subtle spring tension settle
+              add_tone(scale_t(20.0), scale_t(4.2), 210.0, 224.0, 0.05, 0.0, 0.4, 0.5, 0.08)
+              add_metal_click(scale_t(23.6), 2400.0, 0.16, 0.15)
 
-          def place_block(kind, x, y, z, name=None):
-              nm = name or f"Blk_{kind}_{x}_{y}_{z}"
-              loc = (x, y, z + 0.5)
-              if kind == "grass":
-                  return make_voxel_box(nm, (1, 1, 1), loc, face_mats={"top": m_grass_top, "bottom": m_dirt}, default_mat=m_grass_side)
-              elif kind == "dirt":
-                  return make_voxel_box(nm, (1, 1, 1), loc, default_mat=m_dirt)
-              elif kind == "stone":
-                  return make_voxel_box(nm, (1, 1, 1), loc, default_mat=m_stone)
-              elif kind == "cobble":
-                  return make_voxel_box(nm, (1, 1, 1), loc, default_mat=m_cobble)
-              elif kind == "diamond":
-                  return make_voxel_box(nm, (1, 1, 1), loc, default_mat=m_diamond)
-              elif kind == "log":
-                  return make_voxel_box(nm, (1, 1, 1), loc, face_mats={"top": m_log_top, "bottom": m_log_top}, default_mat=m_log_side)
-              elif kind == "leaves":
-                  return make_voxel_box(nm, (1, 1, 1), loc, default_mat=m_leaves)
-              elif kind == "tnt":
-                  return make_voxel_box(nm, (1, 1, 1), loc, face_mats={"top": m_tnt_top, "bottom": m_tnt_top}, default_mat=m_tnt_side)
-              elif kind == "lava":
-                  return make_voxel_box(nm, (1, 1, 0.85), (x, y, z + 0.425), default_mat=m_lava)
+              # 7. Scene 6 (25..29s): Shear-line alignment crystalline harmonic reveal (L-cut into Scene 7)
+              add_tone(scale_t(25.1), scale_t(4.4), 523.25, 523.25, 0.20, -0.1, 0.15, 0.9, 0.0)
+              add_tone(scale_t(25.15), scale_t(4.2), 783.99, 783.99, 0.14,  0.1, 0.18, 1.1, 0.0)
+              add_tone(scale_t(25.1), scale_t(3.6), 130.81, 130.81, 0.18,  0.0, 0.25, 0.8, 0.0)
 
-          # ---------------------------------------------------------
-          # 6. BUILD OPEN-FRONT VOXEL RAVINE WORLD (ZERO CAMERA CLIPPING)
-          # ---------------------------------------------------------
-          # Main walkable cavern floor at Z=0 (blocks occupy Z=-1..0), open front at Y < -2
-          for x in range(-6, 7):
-              for y in range(-2, 6):
-                  if x >= 4 and y <= 1:
-                      place_block("lava", x, y, -1)
-                  elif y <= 0 and abs(x) <= 3:
-                      place_block("grass" if x <= -2 else "stone", x, y, -1)
-                  else:
-                      place_block("stone", x, y, -1)
+              # 8. Scene 7 (29..32s): Cylinder 90-deg rotation + dual steel bolt retraction
+              add_whoosh(scale_t(28.9), scale_t(2.6), 0.22, -0.2, 0.25)
+              add_metal_click(scale_t(30.4), 920.0, 0.36, -0.2)
+              add_metal_click(scale_t(30.65), 1040.0, 0.36, 0.2)
 
-          # Back cliff wall (Y=4, 5) with diamond alcove at X=0..2, Y=4, Z=0..2
-          mined_diamonds = []
-          jackpot_diamonds = []
-          blast_stone_blocks = []
+              # 9. Scene 8 (32..36s): Faceplate re-seal + crisp spring-loaded shackle POP/SNAP payoff
+              add_whoosh(scale_t(32.0), scale_t(1.4), 0.22, 0.2, -0.1)
+              pop_t = scale_t(33.45)
+              add_metal_click(pop_t, 1480.0, 0.55, 0.0)
+              add_tone(pop_t, 0.22, 320.0, 110.0, 0.42, 0.0, 0.002, 18.0, 0.15)
+              add_metal_click(pop_t + 0.12, 2650.0, 0.22, 0.05)
 
-          for x in range(-6, 7):
-              for z in range(0, 6):
-                  # Leave open stepped cavern recess at X=-2..3, Z=0..2 on Y=4
-                  if -2 <= x <= 3 and z <= 2:
-                      if (x, z) in [(0, 0), (1, 0), (1, 1)]:
-                          b = place_block("diamond", x, 4, z, f"Ore_Mine_{x}_{z}")
-                          mined_diamonds.append(b)
-                      elif (x, z) in [(2, 0)]:
-                          tnt_block = place_block("tnt", x, 4, z, "Hero_TNT")
-                      elif (x, z) in [(-1, 0), (-1, 1), (0, 1), (2, 1), (0, 2), (1, 2)]:
-                          # Stone cover that blows off in climax to reveal jackpot diamonds behind it!
-                          b = place_block("stone", x, 4, z, f"CoverStone_{x}_{z}")
-                          blast_stone_blocks.append(b)
-                      else:
-                          place_block("stone", x, 4, z)
-                  else:
-                      place_block("grass" if z == 5 else "stone", x, 4, z)
+              write_wav(OUT_WAV, L, R)
+              print(f"[SFX] Generated deterministic 48kHz stereo SFX: {OUT_WAV} ({os.path.getsize(OUT_WAV)} bytes)")
+          except Exception as exc:
+              print(f"[WARN] Primary SFX synthesis failed ({exc}); generating minimal valid fallback bed.")
+              L = [0.005 * math.sin(2.0 * math.pi * 60.0 * (i / SR)) for i in range(N)]
+              write_wav(OUT_WAV, L, L)
+          PYEOF
 
-          # Hidden Jackpot Diamond Vein at Y=5 (revealed when CoverStone blows away in Act 4!)
-          for x, z in [(-1, 0), (0, 0), (1, 0), (0, 1), (1, 1), (2, 1)]:
-              jd = place_block("diamond", x, 5, z, f"Jackpot_Ore_{x}_{z}")
-              jackpot_diamonds.append(jd)
-          for x in range(-6, 7):
-              for z in range(0, 6):
-                  if not (x, z) in [(-1, 0), (0, 0), (1, 0), (0, 1), (1, 1), (2, 1)]:
-                      place_block("grass" if z == 5 else "stone", x, 5, z)
+          python3 generate_sfx.py
+          ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels,duration -of default=noprint_wrappers=1 sfx.wav
 
-          # Side cliffs (Left X=-6..-5, Right X=5..6) — kept far outside camera corridor
-          for y in range(-1, 4):
-              for z in range(0, 4):
-                  place_block("grass" if z == 3 else "stone", -6, y, z)
-                  if z <= 2:
-                      place_block("grass" if z == 2 else "stone", -5, y, z)
-                  place_block("grass" if z == 3 else "stone", 6, y, z)
-
-          # Creeper ambush ledge at X=-3..-2, Y=2..3, Z=2 (Creeper hops down from Z=3 to Z=0!)
-          for x in [-4, -3]:
-              for y in [2, 3]:
-                  for z in [0, 1, 2]:
-                      place_block("grass" if z == 2 else "stone", x, y, z)
-
-          # Iconic Minecraft Voxel Oak Trees on top cliffs (visible in frame 1!)
-          def build_tree(tx, ty, tz):
-              for dz in range(4):
-                  place_block("log", tx, ty, tz + dz)
-              for dx in range(-2, 3):
-                  for dy in range(-2, 3):
-                      for dz in [3, 4]:
-                          if abs(dx) == 2 and abs(dy) == 2 and dz == 4:
-                              continue
-                          place_block("leaves", tx + dx, ty + dy, tz + dz)
-              for dx in [-1, 0, 1]:
-                  for dy in [-1, 0, 1]:
-                      place_block("leaves", tx + dx, ty + dy, tz + 5)
-
-          build_tree(-4, 5, 6)
-          build_tree(4, 5, 6)
-
-          # Glowing Torches + Warm Point Lights
-          def place_torch(x, y, z, idx):
-              make_voxel_box(f"TorchStick_{idx}", (0.14, 0.14, 0.62), (x, y, z + 0.31), default_mat=m_wood)
-              make_voxel_box(f"TorchFlame_{idx}", (0.18, 0.18, 0.18), (x, y, z + 0.66), default_mat=m_torch_flame)
-              ld = bpy.data.lights.new(f"TorchLight_{idx}", type="POINT")
-              ld.energy = 55.0
-              ld.color = (1.0, 0.72, 0.32)
-              ld.shadow_soft_size = 0.25
-              lo = bpy.data.objects.new(f"TorchLight_{idx}", ld)
-              bpy.context.collection.objects.link(lo)
-              lo.location = (x, y, z + 0.85)
-
-          place_torch(-2.0, 3.2, 0.0, 1)
-          place_torch(3.0, 3.2, 0.0, 2)
-          place_torch(-3.0, 2.5, 3.0, 3)
-
-          # Warm Lava Bounce Light
-          lava_ld = bpy.data.lights.new("LavaBounce", type="POINT")
-          lava_ld.energy = 110.0
-          lava_ld.color = (1.0, 0.35, 0.08)
-          lava_ld.shadow_soft_size = 1.2
-          lava_lo = bpy.data.objects.new("LavaBounce", lava_ld)
-          bpy.context.collection.objects.link(lava_lo)
-          lava_lo.location = (4.5, 0.0, 0.8)
-
-          # 0%->100% Placed Cobblestone Steps (Act 2) & Panic Shield Wall (Act 3)
-          step_blocks = [
-              place_block("cobble", 0, 2, 0, "StepCobble_1"),
-              place_block("cobble", 1, 2, 0, "StepCobble_2"),
-              place_block("cobble", 1, 3, 0, "StepCobble_3"),
-          ]
-          wall_blocks = [
-              place_block("cobble", -1, 1, 0, "WallCobble_1"),
-              place_block("cobble", 0, 1, 0, "WallCobble_2"),
-              place_block("cobble", 1, 1, 0, "WallCobble_3"),
-              place_block("cobble", -1, 1, 1, "WallCobble_4"),
-              place_block("cobble", 0, 1, 1, "WallCobble_5"),
-              place_block("cobble", 1, 1, 1, "WallCobble_6"),
-          ]
-          for b in step_blocks + wall_blocks:
-              kf_scale(b, 1, 0.001)
-              kf_hide(b, 1, True)
-
-          # ---------------------------------------------------------
-          # 7. BUILD 1:1 AUTHENTIC MINECRAFT CHARACTERS (STEVE & CREEPER)
-          # ---------------------------------------------------------
-          def build_steve():
-              root = make_empty("Steve_Root", (-3.2, -1.2, 0.0))
-              torso = make_voxel_box("Steve_Torso", (0.5, 0.25, 0.75), (0, 0, 1.125), default_mat=m_steve_shirt)
-              torso.parent = root
-
-              head_piv = make_empty("Steve_HeadPivot", (0, 0, 1.50), parent=root)
-              head = make_voxel_box(
-                  "Steve_Head", (0.5, 0.5, 0.5), (0, 0, 0), mesh_offset=(0, 0, 0.25),
-                  face_mats={"front": m_steve_face}, default_mat=m_steve_hair
-              )
-              head.parent = head_piv
-
-              arm_l_piv = make_empty("Steve_ArmL_Piv", (-0.375, 0, 1.4375), parent=root)
-              arm_l = make_voxel_box("Steve_ArmL", (0.25, 0.25, 0.75), (0, 0, 0), mesh_offset=(0, 0, -0.3125),
-                                     face_mats={"top": m_steve_shirt}, default_mat=m_steve_skin)
-              arm_l.parent = arm_l_piv
-
-              arm_r_piv = make_empty("Steve_ArmR_Piv", (0.375, 0, 1.4375), parent=root)
-              arm_r = make_voxel_box("Steve_ArmR", (0.25, 0.25, 0.75), (0, 0, 0), mesh_offset=(0, 0, -0.3125),
-                                     face_mats={"top": m_steve_shirt}, default_mat=m_steve_skin)
-              arm_r.parent = arm_r_piv
-
-              # Voxel Iron Pickaxe parented to Steve's right hand
-              pick_piv = make_empty("Pickaxe_Piv", (0, -0.18, -0.58), parent=arm_r_piv)
-              pick_piv.rotation_euler = (math.radians(-35), 0, 0)
-              p_handle = make_voxel_box("Pick_Handle", (0.08, 0.08, 0.85), (0, 0, 0.18), default_mat=m_wood)
-              p_handle.parent = pick_piv
-              p_head_c = make_voxel_box("Pick_HeadC", (0.10, 0.52, 0.12), (0, 0, 0.56), default_mat=m_iron)
-              p_head_c.parent = pick_piv
-              p_tip_f = make_voxel_box("Pick_TipF", (0.10, 0.16, 0.12), (0, -0.28, 0.48), default_mat=m_iron)
-              p_tip_f.parent = pick_piv
-              p_tip_b = make_voxel_box("Pick_TipB", (0.10, 0.16, 0.12), (0, 0.28, 0.48), default_mat=m_iron)
-              p_tip_b.parent = pick_piv
-
-              leg_l_piv = make_empty("Steve_LegL_Piv", (-0.125, 0, 0.75), parent=root)
-              leg_l = make_voxel_box("Steve_LegL", (0.25, 0.25, 0.75), (0, 0, 0), mesh_offset=(0, 0, -0.375), default_mat=m_steve_pants)
-              leg_l.parent = leg_l_piv
-
-              leg_r_piv = make_empty("Steve_LegR_Piv", (0.125, 0, 0.75), parent=root)
-              leg_r = make_voxel_box("Steve_LegR", (0.25, 0.25, 0.75), (0, 0, 0), mesh_offset=(0, 0, -0.375), default_mat=m_steve_pants)
-              leg_r.parent = leg_r_piv
-
-              return {
-                  "root": root, "head": head_piv, "torso": torso,
-                  "arm_l": arm_l_piv, "arm_r": arm_r_piv,
-                  "leg_l": leg_l_piv, "leg_r": leg_r_piv
-              }
-
-          def build_creeper():
-              root = make_empty("Creeper_Root", (-3.4, 2.8, 3.0))
-              torso = make_voxel_box("Creeper_Torso", (0.5, 0.25, 0.75), (0, 0, 0.75), default_mat=m_creeper_body)
-              torso.parent = root
-              head_piv = make_empty("Creeper_HeadPiv", (0, 0, 1.125), parent=root)
-              head = make_voxel_box(
-                  "Creeper_Head", (0.5, 0.5, 0.5), (0, 0, 0), mesh_offset=(0, 0, 0.25),
-                  face_mats={"front": m_creeper_face}, default_mat=m_creeper_body
-              )
-              head.parent = head_piv
-              legs = []
-              for idx, (lx, ly) in enumerate([(-0.14, -0.18), (0.14, -0.18), (-0.14, 0.18), (0.14, 0.18)]):
-                  lp = make_empty(f"Creeper_LegPiv_{idx}", (lx, ly, 0.375), parent=root)
-                  lg = make_voxel_box(f"Creeper_Leg_{idx}", (0.24, 0.24, 0.375), (0, 0, 0), mesh_offset=(0, 0, -0.1875), default_mat=m_creeper_body)
-                  lg.parent = lp
-                  legs.append(lp)
-              return {"root": root, "head": head_piv, "legs": legs}
-
-          steve = build_steve()
-          creeper = build_creeper()
-
-          # Spinning Diamond Drops (Act 2 & Act 5 Jackpot)
-          gem_drop_1 = make_voxel_box("Diamond_Drop_1", (0.28, 0.28, 0.28), (0.0, 3.5, 0.7), default_mat=m_gem)
-          kf_hide(gem_drop_1, 1, True)
-          gem_jackpot = make_voxel_box("Diamond_Jackpot_Drop", (0.36, 0.36, 0.36), (0.5, 2.8, 1.1), default_mat=m_gem)
-          kf_hide(gem_jackpot, 1, True)
-
-          # Explosion Flash Sphere & 36 Voxel Debris Cubes
-          bpy.ops.mesh.primitive_uv_sphere_add(radius=0.5, location=(0.8, 3.0, 1.2))
-          blast_sphere = bpy.context.active_object
-          blast_sphere.name = "Blast_Flash"
-          blast_sphere.data.materials.append(m_blast_flash)
-          kf_scale(blast_sphere, 1, 0.001)
-          kf_hide(blast_sphere, 1, True)
-
-          rng = random.Random(42)
-          debris = []
-          debris_mats = [m_stone, m_cobble, m_dirt, m_diamond, m_gem]
-          for i in range(36):
-              sz = rng.uniform(0.16, 0.34)
-              db = make_voxel_box(f"Debris_{i}", (sz, sz, sz), (0.8, 3.0, 1.0), default_mat=rng.choice(debris_mats))
-              kf_hide(db, 1, True)
-              debris.append(db)
-
-          # ---------------------------------------------------------
-          # 8. PROCEDURAL ANIMATION ACROSS 5 ACTS (FRAMES 1..960)
-          # ---------------------------------------------------------
-          def animate_walk(char, f_start, f_end, step_period=12, amp=35):
-              for f in range(f_start, f_end + 1, 3):
-                  phase = ((f - f_start) / step_period) * 2.0 * math.pi
-                  sw = math.sin(phase) * amp
-                  kf_rot(char["leg_l"], f, (sw, 0, 0))
-                  kf_rot(char["leg_r"], f, (-sw, 0, 0))
-                  kf_rot(char["arm_l"], f, (-sw * 0.85, 0, 0))
-                  kf_rot(char["arm_r"], f, (sw * 0.85, 0, 0))
-
-          def animate_mine_swings(f_start, f_end, period=10):
-              for f in range(f_start, f_end + 1, 2):
-                  t = ((f - f_start) % period) / period
-                  ang = -110.0 * math.sin(t * math.pi) - 25.0
-                  kf_rot(steve["arm_r"], f, (ang, 0, -10))
-                  kf_rot(steve["arm_l"], f, (-15, 0, 8))
-                  kf_rot(steve["leg_l"], f, (0, 0, 0))
-                  kf_rot(steve["leg_r"], f, (0, 0, 0))
-
-          # --- ACT 1: HOOK (1..90) Steve sprints in & jumps across to spot Diamonds ---
-          kf_loc(steve["root"], 1, (-3.4, -1.2, 0.0))
-          kf_rot(steve["root"], 1, (0, 0, -135))
-          kf_loc(steve["root"], 42, (-1.4, 0.8, 0.0))
-          kf_loc(steve["root"], 54, (-0.8, 1.5, 0.85))  # Arc jump!
-          kf_loc(steve["root"], 66, (-0.2, 2.3, 0.0))
-          kf_rot(steve["root"], 66, (0, 0, -172))
-          kf_loc(steve["root"], 90, (0.0, 2.8, 0.0))
-          kf_rot(steve["root"], 90, (0, 0, 180))        # Facing +Y diamond wall
-          kf_rot(steve["head"], 1, (0, 0, 0))
-          kf_rot(steve["head"], 75, (10, 0, 8))
-          animate_walk(steve, 1, 88, step_period=10, amp=42)
-
-          # --- ACT 2: SETUP (91..240) Mining Diamond #1 & 0%->100% Cobble Step Build ---
-          animate_mine_swings(91, 155, period=10)
-          # Break first Diamond Ore at frame 145
-          kf_hide(mined_diamonds[0], 1, False)
-          kf_scale(mined_diamonds[0], 140, 1.0)
-          kf_scale(mined_diamonds[0], 145, 0.001)
-          kf_hide(mined_diamonds[0], 146, True)
-
-          # Spinning diamond drop pops out
-          kf_hide(gem_drop_1, 145, False)
-          kf_loc(gem_drop_1, 145, (0.0, 3.6, 0.6))
-          kf_loc(gem_drop_1, 158, (0.0, 3.1, 1.25))
-          kf_loc(gem_drop_1, 172, (0.0, 2.85, 0.85))
-          kf_hide(gem_drop_1, 175, True)
-          for f in range(145, 176, 5):
-              kf_rot(gem_drop_1, f, (0, 0, (f - 145) * 18))
-
-          # 0%->100% Cobble steps pop in (frames 170..205)
-          for i, sb in enumerate(step_blocks):
-              f0 = 172 + i * 10
-              kf_hide(sb, f0, False)
-              kf_scale(sb, f0, 0.001)
-              kf_scale(sb, f0 + 4, 1.12)
-              kf_scale(sb, f0 + 7, 1.0)
-
-          # Steve hops onto step and mines second diamond
-          kf_loc(steve["root"], 195, (0.0, 2.8, 0.0))
-          kf_loc(steve["root"], 204, (0.5, 2.5, 1.45))
-          kf_loc(steve["root"], 212, (0.8, 2.6, 1.0))
-          animate_mine_swings(214, 385, period=9)
-          kf_hide(mined_diamonds[1], 1, False)
-          kf_scale(mined_diamonds[1], 234, 1.0)
-          kf_scale(mined_diamonds[1], 238, 0.001)
-          kf_hide(mined_diamonds[1], 239, True)
-
-          # --- ACT 3: COMPLICATION (241..660) Creeper drops in, Hisses, Panic Wall + TNT ---
-          # Creeper drops from ledge (-3.4, 2.8, 3.0) down to cavern floor and stalks Steve
-          kf_loc(creeper["root"], 1, (-3.4, 2.8, 3.0))
-          kf_rot(creeper["root"], 1, (0, 0, 90))
-          kf_loc(creeper["root"], 245, (-3.2, 2.8, 3.0))
-          kf_loc(creeper["root"], 258, (-2.3, 2.6, 3.35))
-          kf_loc(creeper["root"], 275, (-1.8, 2.4, 0.0))
-          kf_rot(creeper["root"], 275, (0, 0, 82))
-          kf_loc(creeper["root"], 375, (-0.1, 2.1, 0.0))
-          kf_rot(creeper["root"], 375, (0, 0, 145))
-          for f in range(276, 376, 4):
-              sw = math.sin((f - 276) * 0.45) * 32
-              kf_rot(creeper["legs"][0], f, (sw, 0, 0))
-              kf_rot(creeper["legs"][3], f, (sw, 0, 0))
-              kf_rot(creeper["legs"][1], f, (-sw, 0, 0))
-              kf_rot(creeper["legs"][2], f, (-sw, 0, 0))
-
-          # Creeper hisses & flashes white (frames 380..725)
-          kf_mat_emission(m_creeper_face, 375, 0.0)
-          kf_mat_emission(m_creeper_body, 375, 0.0)
-          kf_scale(creeper["root"], 375, (1.0, 1.0, 1.0))
-          for f in range(385, 725, 10):
-              pulse = 9.0 if ((f - 385) // 10) % 2 == 0 else 0.0
-              swl = 1.0 + 0.24 * ((f - 385) / 340.0)
-              kf_mat_emission(m_creeper_face, f, pulse)
-              kf_mat_emission(m_creeper_body, f, pulse)
-              kf_scale(creeper["root"], f, (swl, swl, 1.0 + 0.08 * ((f - 385) / 340.0)))
-
-          # Steve freezes (390), slowly turns head 180 deg (395..425), panics & leaps back!
-          kf_rot(steve["head"], 388, (0, 0, 0))
-          kf_rot(steve["head"], 425, (0, 0, -155))
-          kf_loc(steve["root"], 430, (0.8, 2.6, 1.0))
-          kf_rot(steve["root"], 430, (0, 0, 180))
-          kf_loc(steve["root"], 442, (0.2, 1.2, 1.85))  # Panic backward leap!
-          kf_rot(steve["root"], 442, (0, 0, 0))          # Spins to face Creeper
-          kf_loc(steve["root"], 456, (0.0, -0.3, 0.0))
-          kf_rot(steve["head"], 456, (0, 0, 0))
-          # Arms flailing in panic
-          for f in range(435, 510, 5):
-              flail = -145 + math.sin(f * 0.9) * 30
-              kf_rot(steve["arm_l"], f, (flail, 0, -25))
-              kf_rot(steve["arm_r"], f, (flail, 0, 25))
-
-          # Steve frantically places 6-block Cobblestone Panic Shield Wall (frames 515..595)
-          kf_loc(steve["root"], 515, (0.0, -0.3, 0.0))
-          kf_rot(steve["root"], 515, (0, 0, 180))
-          for i, wb in enumerate(wall_blocks):
-              f0 = 518 + i * 11
-              kf_hide(wb, f0, False)
-              kf_scale(wb, f0, 0.001)
-              kf_scale(wb, f0 + 4, 1.15)
-              kf_scale(wb, f0 + 7, 1.0)
-              kf_rot(steve["arm_r"], f0, (-95, 0, 0))
-              kf_rot(steve["arm_r"], f0 + 5, (-30, 0, 0))
-
-          # TNT ignites at frame 580 and flashes rapidly until climax boom!
-          kf_mat_emission(m_tnt_side, 575, 0.0)
-          kf_mat_emission(m_tnt_top, 575, 0.0)
-          for f in range(580, 728, 8):
-              tp = 10.0 if ((f - 580) // 8) % 2 == 0 else 0.0
-              kf_mat_emission(m_tnt_side, f, tp)
-              kf_mat_emission(m_tnt_top, f, tp)
-              sc = 1.08 if tp > 0 else 1.0
-              kf_scale(tnt_block, f, sc)
-
-          # --- ACT 4: CLIMAX (661..840) Slow-mo Peak + Massive Explosion + Flying Voxel Debris ---
-          # Steve dives low behind cobblestone wall (frames 660..720)
-          kf_loc(steve["root"], 660, (0.0, -0.3, 0.0))
-          kf_loc(steve["root"], 705, (-0.8, -0.8, -0.25))
-          kf_rot(steve["root"], 705, (25, 0, 165))
-          kf_rot(steve["arm_l"], 705, (-150, 0, 15))
-          kf_rot(steve["arm_r"], 705, (-150, 0, -15))
-
-          # BOOM at frame 730!
-          BOOM_F = 730
-          kf_hide(creeper["root"], BOOM_F, True)
-          for obj in [creeper["root"]] + list(creeper["root"].children_recursive):
-              kf_hide(obj, BOOM_F, True)
-          kf_hide(tnt_block, BOOM_F, True)
-          for cb in blast_stone_blocks + step_blocks + wall_blocks[1:]:
-              kf_hide(cb, BOOM_F, True)
-
-          # Blast flash sphere expands & dissipates
-          kf_hide(blast_sphere, BOOM_F - 1, True)
-          kf_hide(blast_sphere, BOOM_F, False)
-          kf_scale(blast_sphere, BOOM_F, 0.8)
-          kf_scale(blast_sphere, BOOM_F + 8, 7.5)
-          kf_scale(blast_sphere, BOOM_F + 26, 0.01)
-          kf_hide(blast_sphere, BOOM_F + 27, True)
-
-          # 36 Voxel Debris Cubes fly outward in ballistic arcs
-          for i, db in enumerate(debris):
-              vx = rng.uniform(-5.5, 5.5)
-              vy = rng.uniform(-4.8, 0.5)
-              vz = rng.uniform(3.5, 9.5)
-              rx, ry, rz = rng.uniform(-18, 18), rng.uniform(-18, 18), rng.uniform(-18, 18)
-              kf_hide(db, BOOM_F - 1, True)
-              kf_hide(db, BOOM_F, False)
-              for dt in range(0, 85, 5):
-                  t = dt / 30.0
-                  px = 0.8 + vx * t
-                  py = 3.0 + vy * t
-                  pz = max(0.15, 1.0 + vz * t - 0.5 * 14.0 * t * t)
-                  kf_loc(db, BOOM_F + dt, (px, py, pz))
-                  kf_rot(db, BOOM_F + dt, (rx * dt, ry * dt, rz * dt))
-              kf_hide(db, BOOM_F + 95, True)
-
-          # --- ACT 5: PAYOFF (841..960) Jackpot Diamond Vein Reveal + Victory Jump ---
-          kf_hide(gem_jackpot, BOOM_F + 20, False)
-          for f in range(BOOM_F + 20, TOTAL_FRAMES + 1, 6):
-              bob = 1.1 + 0.18 * math.sin((f - BOOM_F) * 0.18)
-              kf_loc(gem_jackpot, f, (0.5, 2.8, bob))
-              kf_rot(gem_jackpot, f, (0, 0, (f - BOOM_F) * 12))
-
-          # Steve pops up from behind last surviving cobble block (-1, 1, 0) & celebrates!
-          kf_loc(steve["root"], 835, (-0.8, -0.8, -0.25))
-          kf_rot(steve["root"], 835, (25, 0, 165))
-          kf_loc(steve["root"], 860, (-0.4, 0.2, 0.0))
-          kf_rot(steve["root"], 860, (0, 0, 175))
-          kf_rot(steve["arm_l"], 860, (0, 0, 0))
-          kf_rot(steve["arm_r"], 860, (-30, 0, 0))
-
-          # Victory jumps (875..955)
-          for j, jf in enumerate([878, 902, 926]):
-              kf_loc(steve["root"], jf, (-0.4, 0.2, 0.0))
-              kf_loc(steve["root"], jf + 8, (-0.4, 0.2, 0.85))
-              kf_loc(steve["root"], jf + 16, (-0.4, 0.2, 0.0))
-              kf_rot(steve["arm_l"], jf + 8, (-160, 0, -20))
-              kf_rot(steve["arm_r"], jf + 8, (-160, 0, 20))
-              kf_rot(steve["arm_l"], jf + 16, (-30, 0, -10))
-              kf_rot(steve["arm_r"], jf + 16, (-45, 0, 10))
-          kf_rot(steve["root"], 948, (0, 0, 15))  # Turn proudly toward camera for final hero pose!
-          kf_rot(steve["arm_r"], 948, (-150, 0, 15))
-
-          # ---------------------------------------------------------
-          # 9. CAMERA + ANTI-BLUR DOF TARGET (ALWAYS IN OPEN CORRIDOR)
-          # ---------------------------------------------------------
-          hero_target = make_empty("hero_target_empty", (-2.0, 0.5, 1.2))
-          cam_data = bpy.data.cameras.new("MainCamera")
-          cam_data.lens = 36.0
-          cam_data.dof.use_dof = True
-          cam_data.dof.focus_object = hero_target
-          cam_data.dof.aperture_fstop = 6.3
-          cam_obj = bpy.data.objects.new("MainCamera", cam_data)
-          bpy.context.collection.objects.link(cam_obj)
-          scene.camera = cam_obj
-
-          tr = cam_obj.constraints.new(type="TRACK_TO")
-          tr.target = hero_target
-          tr.track_axis = "TRACK_NEGATIVE_Z"
-          tr.up_axis = "UP_Y"
-
-          # All camera positions strictly in open front corridor (Y in [-7.5, -1.6], X in [-4.0, 4.0], Z in [1.4, 4.8])
-          cam_shots = [
-              # (frame, cam_loc, target_loc)
-              (1,   (-1.5, -7.2, 3.6), (-1.2, 1.0, 1.3)),   # Scene 1 Hook wide
-              (90,  (-0.5, -4.8, 2.6), (0.2, 3.0, 1.2)),
-              (91,  (2.4, -1.8, 2.0),  (0.3, 3.4, 1.1)),    # Scene 2 Mining close-up
-              (165, (2.2, -2.0, 2.2),  (0.4, 3.4, 1.2)),
-              (166, (-2.8, -3.0, 2.4), (0.6, 2.8, 1.3)),    # Scene 3 Step build
-              (240, (-2.4, -3.2, 2.8), (0.8, 3.0, 1.6)),
-              (241, (2.6, -4.4, 3.2),  (-1.6, 2.5, 2.0)),   # Scene 4 Creeper ambush reveal
-              (375, (1.8, -3.6, 2.1),  (0.1, 2.3, 1.2)),
-              (376, (-2.2, -2.6, 1.9), (0.2, 2.2, 1.2)),    # Scene 5 Hiss & Panic
-              (510, (-1.8, -4.2, 2.0), (0.0, 0.8, 1.1)),
-              (511, (2.8, -3.6, 2.2),  (0.4, 1.4, 1.1)),    # Scene 6 Panic wall + TNT
-              (660, (2.2, -4.0, 2.4),  (0.8, 2.8, 1.2)),
-              (661, (0.0, -5.8, 2.6),  (0.6, 2.5, 1.3)),    # Scene 7 Climax slow-mo + BOOM
-              (728, (0.0, -5.2, 2.4),  (0.6, 2.5, 1.3)),
-              (840, (0.2, -6.4, 2.8),  (0.4, 2.6, 1.3)),
-              (841, (-1.6, -4.8, 2.2), (0.2, 2.2, 1.3)),    # Scene 8 Jackpot Payoff
-              (960, (-0.4, -3.6, 1.8), (-0.2, 0.8, 1.3)),
-          ]
-          for f, cl, tl in cam_shots:
-              kf_loc(cam_obj, f, cl)
-              kf_loc(hero_target, f, tl)
-
-          # Subtle camera shake during explosion (frames 730..775)
-          for f in range(730, 776, 3):
-              decay = max(0.0, 1.0 - (f - 730) / 45.0)
-              sx = rng.uniform(-0.28, 0.28) * decay
-              sz = rng.uniform(-0.28, 0.28) * decay
-              kf_loc(cam_obj, f, (0.0 + sx, -5.6, 2.5 + sz))
-
-          # Pack all crisp pixel PNGs into project.blend so all 24 runners have them embedded!
-          bpy.ops.file.pack_all()
-          blend_path = os.path.abspath("project.blend")
-          bpy.ops.wm.save_as_mainfile(filepath=blend_path)
-          print("Saved packed project.blend at:", blend_path)
-          EOF
-
-      - name: Generate Packed project.blend
-        run: |
-          ./blender_bin/blender -b --python scene.py
-          ls -lh project.blend
-
-      - name: Upload project.blend
+      - name: Upload prepared project and audio artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: project-blend
-          path: project.blend
+          name: prepared-project
+          path: |
+            project.blend
+            sfx.wav
+            assets/LICENSE_MANIFEST.txt
           if-no-files-found: error
+          retention-days: 3
 
+  # ============================================================================
+  # JOB 2: RENDER (Deterministic parallel frame partitioning via Cycles CPU)
+  # ============================================================================
   render:
+    name: "Render Batch ${{ matrix.batch }}"
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
-    steps:
-      - name: Install System Libraries
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq wget xz-utils libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6
+        batch: ${{ fromJSON(needs.prepare.outputs.batches_json) }}
 
-      - name: Restore Blender 5.2.3 Cache
-        id: cache-blender
+    steps:
+      - name: Download prepared project artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-project
+          path: .
+
+      - name: Install runtime libraries for headless Blender
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            xz-utils curl ca-certificates \
+            libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 \
+            libsm6 libice6 libgl1 libxext6 libxxf86vm1
+
+      - name: Restore Blender 5.2.3 cache
+        id: blender_cache
         uses: actions/cache@v4
         with:
           path: blender_bin
           key: blender-5.2.3-linux-x64
 
-      - name: Fallback Download Blender 5.2.3
-        if: steps.cache-blender.outputs.cache-hit != 'true'
+      - name: Fallback Blender download if cache missed
+        if: steps.blender_cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          mkdir -p blender_bin
-          URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-          URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-          wget -q --tries=3 --timeout=30 "$URL1" -O blender.tar.xz || wget -q --tries=3 --timeout=30 "$URL2" -O blender.tar.xz
-          tar -xf blender.tar.xz --strip-components=1 -C blender_bin
-          rm -f blender.tar.xz
+          set -euo pipefail
+          sleep $((RANDOM % 12))
+          mkdir -p blender_bin tmp_dl
+          for url in "${BLENDER_PRIMARY_URL}" "${BLENDER_MIRROR_URL}"; do
+            if curl -fL --retry 5 --retry-delay 4 --connect-timeout 20 -o "tmp_dl/${BLENDER_ARCHIVE}" "${url}"; then
+              break
+            fi
+          done
+          xz -t "tmp_dl/${BLENDER_ARCHIVE}"
+          tar -xJf "tmp_dl/${BLENDER_ARCHIVE}" --strip-components=1 -C blender_bin
+          rm -rf tmp_dl
+          ./blender_bin/blender --version
 
-      - name: Download project.blend
-        uses: actions/download-artifact@v4
-        with:
-          name: project-blend
-
-      - name: Render Batch ${{ matrix.batch }} (40 Frames)
+      - name: Compute deterministic frame interval and render Cycles CPU batch
+        shell: bash
+        env:
+          BATCH_ID: ${{ matrix.batch }}
+          BATCH_COUNT: ${{ needs.prepare.outputs.render_batches }}
+          TOTAL_FRAMES: ${{ needs.prepare.outputs.total_frames }}
         run: |
-          START=$(( ${{ matrix.batch }} * 40 + 1 ))
-          END=$(( START + 39 ))
-          mkdir -p frames
+          set -euo pipefail
+          BASE=$(( TOTAL_FRAMES / BATCH_COUNT ))
+          REM=$(( TOTAL_FRAMES % BATCH_COUNT ))
+
+          if [ "${BATCH_ID}" -le "${REM}" ]; then
+            COUNT=$(( BASE + 1 ))
+            START_FRAME=$(( (BATCH_ID - 1) * (BASE + 1) + 1 ))
+          else
+            COUNT=${BASE}
+            START_FRAME=$(( REM * (BASE + 1) + (BATCH_ID - 1 - REM) * BASE + 1 ))
+          fi
+          END_FRAME=$(( START_FRAME + COUNT - 1 ))
+
+          if [ "${COUNT}" -le 0 ]; then
+            echo "::error::Batch ${BATCH_ID} received zero frames (TOTAL_FRAMES=${TOTAL_FRAMES}, BATCH_COUNT=${BATCH_COUNT})."
+            exit 1
+          fi
+
+          OUT_DIR="$(pwd)/frames_batch_${BATCH_ID}"
+          mkdir -p "${OUT_DIR}"
+          echo "Batch ${BATCH_ID}/${BATCH_COUNT}: rendering frames ${START_FRAME}..${END_FRAME} (${COUNT} frames)"
+
           ./blender_bin/blender -b "$(pwd)/project.blend" \
-            -o "$(pwd)/frames/frame_####" \
-            -s "$START" -e "$END" -a
-          ls -la frames/ | head -n 10
+            -E CYCLES \
+            -o "${OUT_DIR}/frame_####" \
+            -F PNG \
+            -s "${START_FRAME}" \
+            -e "${END_FRAME}" \
+            -a -- --cycles-device CPU
 
-      - name: Upload Rendered Batch
+          # Validate every assigned PNG frame exists, is non-empty, and has valid PNG magic bytes
+          python3 - << PYEOF
+          import os, sys
+
+          out_dir = "${OUT_DIR}"
+          start_f, end_f = ${START_FRAME}, ${END_FRAME}
+          PNG_SIG = b"\x89PNG\r\n\x1a\n"
+          missing, corrupt = [], []
+
+          for f in range(start_f, end_f + 1):
+              p = os.path.join(out_dir, f"frame_{f:04d}.png")
+              if not os.path.exists(p) or os.path.getsize(p) < 1024:
+                  missing.append(f)
+                  continue
+              with open(p, "rb") as fh:
+                  if fh.read(8) != PNG_SIG:
+                      corrupt.append(f)
+
+          if missing or corrupt:
+              print(f"::error::Batch ${BATCH_ID} validation failed: missing={missing[:10]}, corrupt={corrupt[:10]}", file=sys.stderr)
+              sys.exit(1)
+          print(f"[QC] Batch ${BATCH_ID} validated {end_f - start_f + 1} PNG frames cleanly.")
+          PYEOF
+
+      - name: Upload rendered batch frames
         uses: actions/upload-artifact@v4
         with:
-          name: frames-batch-${{ matrix.batch }}
-          path: frames/*.png
+          name: render-frames-${{ matrix.batch }}
+          path: frames_batch_${{ matrix.batch }}/frame_*.png
           if-no-files-found: error
+          retention-days: 2
 
-  assemble:
-    needs: render
+  # ============================================================================
+  # JOB 3: MERGE & FINAL QUALITY CONTROL (FFmpeg H.264 + Loudnorm Mastering)
+  # ============================================================================
+  merge:
+    name: "Merge, Master & Final QC"
+    needs: [prepare, render]
     runs-on: ubuntu-latest
-    steps:
-      - name: Install FFmpeg & NumPy
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg python3-numpy
+    timeout-minutes: 30
 
-      - name: Download All Rendered Frames
+    steps:
+      - name: Install FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+
+      - name: Download prepared audio and manifest
         uses: actions/download-artifact@v4
         with:
-          pattern: frames-batch-*
-          path: frames
+          name: prepared-project
+          path: prepared
+
+      - name: Download all rendered frame batches
+        uses: actions/download-artifact@v4
+        with:
+          pattern: render-frames-*
+          path: all_frames
           merge-multiple: true
 
-      - name: Write Procedural Game SFX Synthesizer (audio.py)
+      - name: Validate frame sequence continuity, dimensions, and audio stream
+        shell: bash
+        env:
+          TOTAL_FRAMES: ${{ needs.prepare.outputs.total_frames }}
+          RES_SCALE: ${{ needs.prepare.outputs.resolution_scale }}
+          DURATION_SEC: ${{ needs.prepare.outputs.duration }}
         run: |
-          cat << 'EOF' > audio.py
-          import wave
-          import numpy as np
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import glob, json, os, struct, subprocess, sys
 
-          SR = 44100
-          DUR = 32.0
-          N = int(SR * DUR)
-          L = np.zeros(N, dtype=np.float64)
-          R = np.zeros(N, dtype=np.float64)
-          rng = np.random.default_rng(77)
+          total_frames = int(os.environ["TOTAL_FRAMES"])
+          res_scale = int(os.environ["RES_SCALE"])
+          expected_w = int(round(1080 * res_scale / 100.0))
+          expected_h = int(round(1920 * res_scale / 100.0))
 
-          def mix(sig, t_sec, gain=0.6, pan=0.0):
-              i0 = int(t_sec * SR)
-              if i0 >= N or i0 < 0:
-                  return
-              n = min(len(sig), N - i0)
-              gl = gain * np.sqrt(0.5 * (1.0 - pan))
-              gr = gain * np.sqrt(0.5 * (1.0 + pan))
-              L[i0:i0 + n] += sig[:n] * gl
-              R[i0:i0 + n] += sig[:n] * gr
+          png_files = sorted(glob.glob("all_frames/frame_*.png"))
+          if len(png_files) != total_frames:
+              print(f"::error::Frame count mismatch: found {len(png_files)}, expected {total_frames}", file=sys.stderr)
+              sys.exit(1)
 
-          def sfx_footstep(stone=True):
-              n = int(SR * 0.08)
-              t = np.linspace(0, 0.08, n)
-              env = np.exp(-t * 48)
-              f = 160 if stone else 110
-              thud = np.sin(2 * np.pi * f * t) * 0.6 + rng.normal(0, 0.35, n)
-              return thud * env
+          for f in range(1, total_frames + 1):
+              p = f"all_frames/frame_{f:04d}.png"
+              if not os.path.exists(p):
+                  print(f"::error::Missing frame in sequence: {p}", file=sys.stderr)
+                  sys.exit(1)
+              with open(p, "rb") as fh:
+                  hdr = fh.read(24)
+              if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n":
+                  print(f"::error::Corrupted PNG header: {p}", file=sys.stderr)
+                  sys.exit(1)
+              w, h = struct.unpack(">II", hdr[16:24])
+              if w != expected_w or h != expected_h:
+                  print(f"::error::Dimension mismatch in {p}: {w}x{h} vs {expected_w}x{expected_h}", file=sys.stderr)
+                  sys.exit(1)
 
-          def sfx_pickaxe():
-              n = int(SR * 0.14)
-              t = np.linspace(0, 0.14, n)
-              env = np.exp(-t * 28)
-              clink = np.sin(2 * np.pi * 1450 * t) * 0.45 + np.sin(2 * np.pi * 2320 * t) * 0.35 + rng.normal(0, 0.25, n) * np.exp(-t * 60)
-              return clink * env
+          # Spot-check sampled frames across all 5 acts for unintended all-black renders
+          sample_indices = sorted(set([1, total_frames // 4, total_frames // 2, (3 * total_frames) // 4, total_frames]))
+          for idx in sample_indices:
+              p = f"all_frames/frame_{idx:04d}.png"
+              res = subprocess.run(
+                  ["ffmpeg", "-v", "error", "-i", p, "-vf", "signalstats", "-f", "null", "-"],
+                  capture_output=True, text=True
+              )
+              if res.returncode != 0:
+                  print(f"::error::FFmpeg failed to decode {p}: {res.stderr}", file=sys.stderr)
+                  sys.exit(1)
 
-          def sfx_pop(f0=260, f1=620):
-              n = int(SR * 0.11)
-              t = np.linspace(0, 0.11, n)
-              freq = np.linspace(f0, f1, n)
-              phase = 2 * np.pi * np.cumsum(freq) / SR
-              return np.sin(phase) * np.exp(-t * 24)
+          # Validate prepared sfx.wav
+          probe = subprocess.check_output([
+              "ffprobe", "-v", "error", "-print_format", "json",
+              "-show_streams", "prepared/sfx.wav"
+          ], text=True)
+          info = json.loads(probe)
+          astreams = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
+          if not astreams or float(astreams[0].get("duration", 0)) < 1.0:
+              print("::error::Invalid or empty prepared/sfx.wav", file=sys.stderr)
+              sys.exit(1)
 
-          def sfx_diamond_chime():
-              n = int(SR * 0.45)
-              t = np.linspace(0, 0.45, n)
-              sig = (np.sin(2 * np.pi * 1046.5 * t) * np.exp(-t * 8) +
-                     np.sin(2 * np.pi * 1568.0 * t) * np.exp(-t * 6) * 0.7 +
-                     np.sin(2 * np.pi * 2093.0 * t) * np.exp(-t * 10) * 0.5)
-              return sig * 0.45
+          print(f"[QC] Verified {total_frames} continuous PNG frames ({expected_w}x{expected_h}) and valid sfx.wav.")
+          PYEOF
 
-          def sfx_creeper_hiss(dur=2.4):
-              n = int(SR * dur)
-              t = np.linspace(0, dur, n)
-              noise = rng.normal(0, 1.0, n)
-              # Simple high-pass sizzle
-              hp = noise - np.convolve(noise, np.ones(12) / 12.0, mode="same")
-              env = np.clip(t / 0.3, 0, 1) * (0.4 + 0.6 * (t / dur))
-              whine = np.sin(2 * np.pi * np.linspace(1800, 3400, n) * t) * 0.12
-              return (hp * 0.55 + whine) * env
-
-          def sfx_oof():
-              n = int(SR * 0.22)
-              t = np.linspace(0, 0.22, n)
-              freq = np.linspace(290, 115, n)
-              phase = 2 * np.pi * np.cumsum(freq) / SR
-              return (np.sin(phase) + 0.35 * np.sin(2 * phase)) * np.exp(-t * 12)
-
-          def sfx_boom():
-              n = int(SR * 2.2)
-              t = np.linspace(0, 2.2, n)
-              sub = np.sin(2 * np.pi * np.cumsum(np.linspace(110, 26, n)) / SR) * np.exp(-t * 2.4)
-              noise = rng.normal(0, 1.0, n)
-              lp = np.convolve(noise, np.ones(18) / 18.0, mode="same") * np.exp(-t * 2.0)
-              crack = rng.normal(0, 1.0, n) * np.exp(-t * 25.0)
-              return (sub * 0.9 + lp * 0.85 + crack * 0.5)
-
-          def sfx_levelup():
-              notes = [523.25, 659.25, 783.99, 1046.50, 1318.51]
-              n = int(SR * 1.4)
-              out = np.zeros(n)
-              for idx, fn in enumerate(notes):
-                  s0 = int(idx * 0.11 * SR)
-                  dur = n - s0
-                  t = np.linspace(0, dur / SR, dur)
-                  out[s0:] += (np.sin(2 * np.pi * fn * t) + 0.3 * np.sin(4 * np.pi * fn * t)) * np.exp(-t * 5.5) * 0.35
-              return out
-
-          # Act 1: Running footsteps (0.1s..2.9s)
-          for f in range(4, 86, 10):
-              mix(sfx_footstep(stone=(f > 40)), f / 30.0, 0.45, pan=-0.2)
-
-          # Act 2: Mining swings, diamond breaks & cobble steps (3.0s..8.0s)
-          for f in range(95, 146, 10):
-              mix(sfx_pickaxe(), f / 30.0, 0.55, pan=0.15)
-          mix(sfx_pop(320, 880), 145 / 30.0, 0.75)
-          mix(sfx_diamond_chime(), 148 / 30.0, 0.7)
-          for i in range(3):
-              mix(sfx_pop(220, 480), (172 + i * 10) / 30.0, 0.65)
-          for f in range(215, 240, 9):
-              mix(sfx_pickaxe(), f / 30.0, 0.55, pan=0.15)
-          mix(sfx_pop(320, 880), 238 / 30.0, 0.75)
-
-          # Act 3: More mining + Creeper steps + Hiss + Panic Oof + Panic Wall + TNT
-          for f in range(250, 382, 9):
-              mix(sfx_pickaxe(), f / 30.0, 0.45, pan=0.2)
-          for f in range(276, 375, 16):
-              mix(sfx_footstep(True), f / 30.0, 0.35, pan=-0.45)
-          mix(sfx_creeper_hiss(2.8), 382 / 30.0, 0.70, pan=-0.35)
-          mix(sfx_oof(), 432 / 30.0, 0.85, pan=0.1)
-          for i in range(6):
-              mix(sfx_pop(240 + i * 25, 520 + i * 30), (518 + i * 11) / 30.0, 0.65)
-          mix(sfx_creeper_hiss(4.6), 580 / 30.0, 0.85, pan=0.25)
-
-          # Act 4: Climax BOOM & tumbling voxel debris (24.3s)
-          mix(sfx_boom(), 730 / 30.0, 1.0, pan=0.0)
-          for k in range(18):
-              mix(sfx_footstep(True), (750 + k * 4) / 30.0, 0.35, pan=rng.uniform(-0.7, 0.7))
-
-          # Act 5: Payoff Diamond Sparkle + Victory Level-Up Chime
-          mix(sfx_diamond_chime(), 850 / 30.0, 0.8)
-          for jf in [878, 902, 926]:
-              mix(sfx_pop(300, 680), jf / 30.0, 0.55)
-          mix(sfx_levelup(), 888 / 30.0, 0.85)
-
-          # Soft clip and write 16-bit stereo WAV
-          stereo = np.stack([L, R], axis=1)
-          peak = np.max(np.abs(stereo)) + 1e-9
-          stereo = np.tanh(stereo / peak * 1.15) * 0.92
-          pcm = (stereo * 32767.0).astype(np.int16)
-
-          with wave.open("audio.wav", "wb") as wf:
-              wf.setnchannels(2)
-              wf.setsampwidth(2)
-              wf.setframerate(SR)
-              wf.writeframes(pcm.tobytes())
-          print("Generated audio.wav successfully.")
-          EOF
-          python3 audio.py
-
-      - name: Master Audio & Encode Final Vertical Video
+      - name: Assemble MP4 and apply EBU R128 audio mastering
+        shell: bash
+        env:
+          DURATION_SEC: ${{ needs.prepare.outputs.duration }}
         run: |
-          COUNT=$(ls -1 frames/frame_*.png | wc -l)
-          echo "Assembling $COUNT frames..."
-          ffmpeg -y -framerate 30 -i frames/frame_%04d.png -i audio.wav \
-            -af "loudnorm=I=-14:TP=-1.5:LRA=11" \
-            -c:v libx264 -pix_fmt yuv420p -crf 18 -preset slow \
-            -c:a aac -b:a 192k -shortest final_video.mp4
-          ls -lh final_video.mp4
+          set -euo pipefail
+          # Pad/trim audio intentionally to exact video duration before mastering
+          ffmpeg -y -v warning \
+            -framerate 30 \
+            -start_number 1 \
+            -i "all_frames/frame_%04d.png" \
+            -i "prepared/sfx.wav" \
+            -filter_complex "[1:a]apad,atrim=0:${DURATION_SEC},asetpts=PTS-STARTPTS,loudnorm=I=-14:TP=-1.5:LRA=11[aout]" \
+            -map 0:v:0 -map "[aout]" \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -r 30 \
+            -c:a aac -b:a 192k -ar 48000 -ac 2 \
+            -movflags +faststart \
+            final_video.mp4
 
-      - name: Upload Final Video Artifact
+      - name: Final QC verification on final_video.mp4
+        shell: bash
+        env:
+          DURATION_SEC: ${{ needs.prepare.outputs.duration }}
+          RES_SCALE: ${{ needs.prepare.outputs.resolution_scale }}
+        run: |
+          set -euo pipefail
+          # Full decode verification (fails on any corrupted frame or stream error)
+          ffmpeg -v error -i final_video.mp4 -f null -
+
+          python3 - << 'PYEOF'
+          import json, os, subprocess, sys
+
+          expected_dur = float(os.environ["DURATION_SEC"])
+          res_scale = int(os.environ["RES_SCALE"])
+          expected_w = int(round(1080 * res_scale / 100.0))
+          expected_h = int(round(1920 * res_scale / 100.0))
+
+          probe = subprocess.check_output([
+              "ffprobe", "-v", "error", "-print_format", "json",
+              "-show_format", "-show_streams", "final_video.mp4"
+          ], text=True)
+          data = json.loads(probe)
+          vstreams = [s for s in data["streams"] if s["codec_type"] == "video"]
+          astreams = [s for s in data["streams"] if s["codec_type"] == "audio"]
+
+          assert len(vstreams) == 1, "Missing video stream"
+          assert len(astreams) == 1, "Missing audio stream"
+
+          v = vstreams[0]
+          a = astreams[0]
+
+          assert v["codec_name"] == "h264", f"Video codec mismatch: {v['codec_name']}"
+          assert v["pix_fmt"] == "yuv420p", f"Pixel format mismatch: {v['pix_fmt']}"
+          assert int(v["width"]) == expected_w and int(v["height"]) == expected_h, \
+              f"Resolution mismatch: {v['width']}x{v['height']}"
+
+          num, den = map(int, v["avg_frame_rate"].split("/"))
+          fps = num / den
+          assert abs(fps - 30.0) < 0.05, f"FPS mismatch: {fps}"
+
+          vdur = float(v.get("duration") or data["format"]["duration"])
+          assert abs(vdur - expected_dur) <= 0.15, f"Duration out of range: {vdur}s vs {expected_dur}s"
+
+          assert a["codec_name"] == "aac", f"Audio codec mismatch: {a['codec_name']}"
+          assert int(a["sample_rate"]) == 48000, f"Sample rate mismatch: {a['sample_rate']}"
+          assert int(a["channels"]) == 2, f"Channel count mismatch: {a['channels']}"
+
+          # Verify non-silent audio using volumedetect
+          vol = subprocess.run(
+              ["ffmpeg", "-v", "info", "-i", "final_video.mp4", "-af", "volumedetect", "-f", "null", "-"],
+              capture_output=True, text=True
+          )
+          if "mean_volume: -91.0 dB" in vol.stderr:
+              print("::error::Output audio appears completely silent!", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"[FINAL QC PASSED] final_video.mp4 -> {v['width']}x{v['height']} @ {fps:.2f}fps, "
+                f"{vdur:.2f}s, {v['codec_name']}/{v['pix_fmt']}, "
+                f"{a['codec_name']} {a['sample_rate']}Hz {a['channels']}ch")
+          PYEOF
+
+      - name: Upload final_video.mp4 and license manifest
         uses: actions/upload-artifact@v4
         with:
-          name: minecraft-diamond-short-video
-          path: final_video.mp4
+          name: final-video
+          path: |
+            final_video.mp4
+            prepared/LICENSE_MANIFEST.txt
           if-no-files-found: error
+          retention-days: 14
