@@ -36,7 +36,7 @@ on:
       render_batches:
         description: "Parallel render batches (1-30; default 8; GitHub Free caps at 20 concurrent)"
         required: false
-        default: "8"
+        default: "25"
         type: string
       audio_gain_db:
         description: "Optional pre-master audio gain offset in dB (-6 to +6)"
@@ -66,7 +66,7 @@ jobs:
   prepare:
     name: "Prepare Scene & Audio"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 355
     outputs:
       duration: ${{ steps.validate_inputs.outputs.duration }}
       total_frames: ${{ steps.validate_inputs.outputs.total_frames }}
@@ -1512,7 +1512,7 @@ jobs:
     name: "Render Batch ${{ matrix.batch }}"
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -1635,7 +1635,7 @@ jobs:
     name: "Merge, Master & Final QC"
     needs: [prepare, render]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 130
 
     steps:
       - name: Install FFmpeg
