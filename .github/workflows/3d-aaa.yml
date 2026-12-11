@@ -31,12 +31,12 @@ on:
       resolution_scale:
         description: "Resolution scale percentage (25-100; 100 = 1080x1920)"
         required: false
-        default: "100"
+        default: "70"
         type: string
       render_batches:
         description: "Parallel render batches (1-30; default 8; GitHub Free caps at 20 concurrent)"
         required: false
-        default: "25"
+        default: "28"
         type: string
       audio_gain_db:
         description: "Optional pre-master audio gain offset in dB (-6 to +6)"
@@ -66,7 +66,7 @@ jobs:
   prepare:
     name: "Prepare Scene & Audio"
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 360
     outputs:
       duration: ${{ steps.validate_inputs.outputs.duration }}
       total_frames: ${{ steps.validate_inputs.outputs.total_frames }}
@@ -280,17 +280,6 @@ jobs:
           HDRI_FILE = os.path.abspath("assets/studio_small_09_2k.hdr")
           BLEND_OUT = os.path.abspath("project.blend")
 
-          # 10 distinct camera shots mapped across 5 acts (default 36s):
-          # Shot 1: 0.0-1.8s  (Act 1A: Low-angle heroic 3/4 establishing)
-          # Shot 2: 1.8-3.0s  (Act 1B: Tight over-keyway barrel push-in)
-          # Shot 3: 3.0-5.5s  (Act 2A: High-angle 45-deg architectural cutaway reveal)
-          # Shot 4: 5.5-8.0s  (Act 2B: Clean side elevation cross-section sweep)
-          # Shot 5: 8.0-13.5s (Act 3A: Dutch-tilt extreme macro grazing blocked pins)
-          # Shot 6: 13.5-19.5s(Act 3B: Dynamic key-tip tracking pan Pins 1->5)
-          # Shot 7: 19.5-25.0s(Act 3C: Low-angle upward worm's-eye spring macro)
-          # Shot 8: 25.0-29.0s(Act 4A: Dead-center symmetrical shear-line push-in)
-          # Shot 9: 29.0-32.0s(Act 4B: Rear-upper crane orbit on plug + double ball lock)
-          # Shot 10:32.0-36.0s(Act 5 : Heroic rising pullback & orbit payoff)
           SHOT_TIMES = [0.0, 1.8, 3.0, 5.5, 8.0, 13.5, 19.5, 25.0, 29.0, 32.0, 36.0]
           BOUNDS = [1]
           for t_sec in SHOT_TIMES[1:-1]:
@@ -316,7 +305,7 @@ jobs:
           scene = bpy.context.scene
 
           def ensure_nodes(owner):
-              if hasattr(owner, "use_nodes") and bpy.app.version[0] < 5:
+              if bpy.app.version[0] < 5 and hasattr(owner, "use_nodes"):
                   owner.use_nodes = True
 
           def smooth_object(obj, auto_angle_deg=32.0):
@@ -393,7 +382,6 @@ jobs:
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.22
 
-          # AgX High Contrast + rich midtone punch
           try:
               scene.view_settings.view_transform = 'AgX'
           except Exception:
@@ -409,7 +397,6 @@ jobs:
           scene.view_settings.exposure = 0.08
           scene.view_settings.gamma = 0.96
 
-          # CPU Compositor: Subtle rich saturation (1.18) + controlled Fog Glow (threshold 3.5)
           try:
               ntree = None
               if bpy.app.version[0] >= 5 and hasattr(scene, "compositing_node_group"):
@@ -470,12 +457,6 @@ jobs:
 
           # --------------------------------------------------------------------
           # 4. PHYSICALLY-BASED PBR LIBRARY (MEASURED F0 + AO CAVITY DARKENING)
-          #    Measured Linear RGB reflectance from physicallybased.info:
-          #      Brass:    (0.910, 0.778, 0.423)
-          #      Chromium: (0.654, 0.685, 0.701)
-          #      Nickel:   (0.697, 0.641, 0.563)
-          #      Iron:     (0.530, 0.513, 0.494)
-          #      Copper:   (0.932, 0.623, 0.522)
           # --------------------------------------------------------------------
           def make_rich_metal_pbr(name, base_col, cavity_col, metallic=1.0, roughness=0.20,
                                   aniso=0.42, noise_scale=240.0, bump_strength=0.042,
@@ -498,7 +479,6 @@ jobs:
               if "Coat Roughness" in bsdf.inputs:
                   bsdf.inputs["Coat Roughness"].default_value = 0.14
 
-              # Ambient Occlusion cavity darkening for rich realistic crevices
               ao = nodes.new("ShaderNodeAmbientOcclusion")
               ao.location = (-280, 320)
               ao.samples = 8
@@ -517,7 +497,6 @@ jobs:
               mapping.location = (-660, 0)
               mapping.inputs["Scale"].default_value = stretch
 
-              # Directional brushed grain + fine micro-scratches
               noise_brush = nodes.new("ShaderNodeTexNoise")
               noise_brush.location = (-420, 80)
               noise_brush.inputs["Scale"].default_value = noise_scale
@@ -640,7 +619,6 @@ jobs:
               links.new(mix.outputs["Shader"], out.inputs["Surface"])
               return mat, mix
 
-          # Calibrated PBR Metals with deep cavity contrast
           mat_brass_body = make_rich_metal_pbr("BrushedBrassBody",    (0.88, 0.64, 0.24), (0.34, 0.21, 0.06), 1.0, 0.21, 0.48, 240.0, 0.045, (18.0, 1.0, 1.0))
           mat_brass_cut  = make_rich_metal_pbr("MachinedBrassCut",    (0.74, 0.50, 0.16), (0.22, 0.13, 0.04), 1.0, 0.28, 0.25, 190.0, 0.055, (5.0, 5.0, 5.0))
           mat_key_pin    = make_rich_metal_pbr("PolishedBrassKeyPin", (0.91, 0.72, 0.30), (0.45, 0.30, 0.09), 1.0, 0.14, 0.22, 280.0, 0.025, (1.0, 1.0, 10.0))
@@ -693,7 +671,6 @@ jobs:
               link_obj(lobj)
               return lobj
 
-          # Warm Tungsten Key + Cool Cyan-Blue Rim + Subtle Deep Fill + Cutaway Cavity Accent
           add_area_light("WarmKeyLight",  ( 0.30, -0.38, 0.32), (54, 0,  38), 24.0, 0.30, 0.24, (1.00, 0.90, 0.74))
           add_area_light("CoolFillLight", (-0.42, -0.30, 0.20), (64, 0, -52),  4.5, 0.48, 0.36, (0.72, 0.85, 1.00))
           add_area_light("CoolRimLight",  (-0.10,  0.38, 0.40), (126, 0, -14), 22.0, 0.38, 0.20, (0.68, 0.84, 1.00))
@@ -703,26 +680,24 @@ jobs:
           # --------------------------------------------------------------------
           # 6. VERIFIED ENGINEERING DIMENSIONS (ABUS 83/45 & SCHLAGE CLASSIC)
           # --------------------------------------------------------------------
-          BODY_W = 0.052           # Solid brass body width (52mm)
-          BODY_H = 0.064           # Body height (64mm)
-          BODY_D = 0.025           # Body depth (25mm)
-          PLUG_R = 0.00635         # Verified Schlage 1/2" (12.7mm) plug diameter -> r=6.35mm
+          BODY_W = 0.052
+          BODY_H = 0.064
+          BODY_D = 0.025
+          PLUG_R = 0.00635
           PLUG_Y = 0.0
-          PLUG_Z = 0.022           # Plug center height above bench
-          SHEAR_Z = PLUG_Z + PLUG_R # 0.02835m exact shear line
+          PLUG_Z = 0.022
+          SHEAR_Z = PLUG_Z + PLUG_R
 
-          # Verified Schlage Classic center-to-center pin spacing = 3.967mm (0.1562")
           PIN_SPACE = 0.00397
-          PIN_XS = [-0.011 + i * PIN_SPACE for i in range(5)]  # 5 pins from -11.0mm to +4.88mm
-          PIN_R = 0.00146          # Verified 0.115" (2.92mm) standard pin diameter -> r=1.46mm
-          # Verified Schlage bottom pin lengths (Sizes 4, 1, 6, 0, 3): 5.72, 4.57, 6.48, 4.19, 5.33 mm
+          PIN_XS = [-0.011 + i * PIN_SPACE for i in range(5)]
+          PIN_R = 0.00146
           KEY_PIN_LEN = [0.00572, 0.00457, 0.00648, 0.00419, 0.00533]
-          DRIVER_PIN_LEN = 0.00508 # Verified Schlage Size 2 top pin = 0.200" (5.08mm)
+          DRIVER_PIN_LEN = 0.00508
           CHAMBER_TOP_Z = 0.0495
           REST_DROP = [0.0024, 0.0031, 0.0020, 0.0033, 0.0027]
 
-          SHACKLE_R = 0.0040       # Verified ABUS 83/45 8.0mm shackle diameter -> r=4.0mm
-          SHACKLE_HALF_SPAN = 0.01575 # 23.5mm inner clearance + 8.0mm -> 31.5mm center-to-center
+          SHACKLE_R = 0.0040
+          SHACKLE_HALF_SPAN = 0.01575
 
           # --------------------------------------------------------------------
           # 7. STUDIO BENCH & HIGH-DETAIL HERO PADLOCK ASSEMBLY
@@ -748,22 +723,18 @@ jobs:
               add_bevel(obj, width=bevel_w, segments=segs)
               return obj
 
-          # Rear Solid-Brass Housing
           make_box("PadlockBody_Rear", 0.0, BODY_D * 0.24, BODY_H * 0.5, BODY_W, BODY_D * 0.52, BODY_H, mat_brass_body, 0.0026, 4)
 
-          # Machined Internal Cutaway Frame & Bible Walls
           make_box("CutawayWall_Left",   -0.0232, -0.0005, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0006)
           make_box("CutawayWall_Right",   0.0232, -0.0005, BODY_H * 0.5, 0.0056, 0.011, BODY_H - 0.001, mat_brass_cut, 0.0006)
           make_box("CutawayWall_Top",     0.0,    -0.0005, BODY_H - 0.0042, BODY_W - 0.009, 0.011, 0.0084, mat_brass_cut, 0.0006)
           make_box("CutawayWall_Bottom",  0.0,    -0.0005, 0.0052, BODY_W - 0.009, 0.011, 0.0104, mat_brass_cut, 0.0006)
 
-          # Machined Side Grip Ribs on Left & Right Outer Brass Body
           for side_sign in (-1.0, 1.0):
               for rz in (0.014, 0.022, 0.030, 0.038, 0.046):
                   make_box(f"SideRib_{'L' if side_sign<0 else 'R'}_{int(rz*1000)}",
                            side_sign * (BODY_W * 0.5 + 0.0003), 0.003, rz, 0.0010, BODY_D * 0.65, 0.0018, mat_brass_cut, 0.0002, 2)
 
-          # Hardened Steel Shackle Entry Bushings on Top of Body
           for s_tag, sx in [("L", -SHACKLE_HALF_SPAN), ("R", SHACKLE_HALF_SPAN)]:
               bm_b = bmesh.new()
               bmesh.ops.create_cone(bm_b, cap_ends=True, cap_tris=False, segments=32,
@@ -772,7 +743,6 @@ jobs:
               bush = make_mesh_obj(f"ShackleBushing_{s_tag}", bm_b, mat_dark_steel)
               add_bevel(bush, width=0.0003, segments=2)
 
-          # Pin Chamber Divider Ribs & Top Threaded Brass Grub Screws
           for i in range(len(PIN_XS) - 1):
               mid_x = 0.5 * (PIN_XS[i] + PIN_XS[i + 1])
               make_box(f"ChamberDivider_{i+1}", mid_x, 0.0022, 0.0392, 0.0011, 0.0068, 0.0215, mat_brass_cut, 0.00025, 2)
@@ -785,13 +755,11 @@ jobs:
               cap = make_mesh_obj(f"BibleGrubScrew_{i}", bm_cap, mat_brass_body)
               add_bevel(cap, width=0.0002, segments=2)
 
-          # Removable Front Brass Faceplate + Recessed Fasteners + Decorative Frame Bezel
           faceplate_pivot = bpy.data.objects.new("Faceplate_Pivot", None)
           link_obj(faceplate_pivot)
           faceplate = make_box("PadlockBody_FrontFaceplate", 0.0, -BODY_D * 0.26, BODY_H * 0.5, BODY_W, BODY_D * 0.48, BODY_H, mat_brass_body, 0.0026, 4)
           faceplate.parent = faceplate_pivot
 
-          # Recessed Ornamental Nameplate Frame on Front Faceplate
           fp_trim = make_box("FaceplateTrimFrame", 0.0, -BODY_D * 0.502, BODY_H * 0.52, 0.034, 0.0012, 0.020, mat_brass_cut, 0.0004, 2)
           fp_trim.parent = faceplate_pivot
 
@@ -805,7 +773,6 @@ jobs:
               add_bevel(riv, width=0.00025, segments=2)
               riv.parent = faceplate_pivot
 
-          # Cylindrical Plug Pivot (rotates around X axis when shear line clears)
           plug_pivot = bpy.data.objects.new("Plug_Pivot", None)
           plug_pivot.location = (0.0, PLUG_Y, PLUG_Z)
           link_obj(plug_pivot)
@@ -819,7 +786,6 @@ jobs:
           add_bevel(plug_mesh, width=0.0005, segments=3)
           plug_mesh.parent = plug_pivot
 
-          # Recessed Keyway Slot & Raised Brass Escutcheon Ring on Left Face
           bm_esc = bmesh.new()
           bmesh.ops.create_cone(bm_esc, cap_ends=True, cap_tris=False, segments=56,
                                 radius1=PLUG_R + 0.0022, radius2=PLUG_R + 0.0016, depth=0.0036)
@@ -829,11 +795,9 @@ jobs:
           add_bevel(esc_obj, width=0.0004, segments=2)
           esc_obj.parent = plug_pivot
 
-          # Dark Recessed Keyway Slot indicator on Escutcheon Face
           kw_slot = make_box("KeywaySlotRecess", -BODY_W * 0.5 - 0.0024, 0.0, 0.0, 0.0010, 0.0022, 0.0092, mat_dark_steel, 0.0002, 2)
           kw_slot.parent = plug_pivot
 
-          # Contoured Rear Cam Actuator attached to Plug
           bm_cam = bmesh.new()
           bmesh.ops.create_cube(bm_cam, size=1.0)
           bmesh.ops.scale(bm_cam, vec=(0.0048, 0.011, 0.020), verts=bm_cam.verts)
@@ -842,7 +806,6 @@ jobs:
           add_bevel(cam_obj, width=0.0008, segments=3)
           cam_obj.parent = plug_pivot
 
-          # Verified ABUS 83/45 Double Ball Locking Mechanism (Hardened Steel Bearing Balls)
           def make_bearing_ball(name, loc):
               bm = bmesh.new()
               bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=20, radius=0.0034)
@@ -850,11 +813,8 @@ jobs:
 
           ball_left  = make_bearing_ball("LockingBall_Left",  (-SHACKLE_HALF_SPAN + 0.0046, 0.0, 0.0525))
           ball_right = make_bearing_ball("LockingBall_Right", ( SHACKLE_HALF_SPAN - 0.0046, 0.0, 0.0525))
+          make_box("BallActuatorBar", 0.0, 0.0, 0.0525, 0.016, 0.0048, 0.0048, mat_dark_steel, 0.0006, 2)
 
-          # Actuator Cross-Bar linking Cam to Double Balls
-          act_bar = make_box("BallActuatorBar", 0.0, 0.0, 0.0525, 0.016, 0.0048, 0.0048, mat_dark_steel, 0.0006, 2)
-
-          # Hardened Chrome-Steel 8mm U-Shackle (ABUS 83/45 Spec)
           shackle_pivot = bpy.data.objects.new("Shackle_Pivot", None)
           shackle_pivot.location = (0.0, 0.0, 0.0)
           link_obj(shackle_pivot)
@@ -882,7 +842,6 @@ jobs:
           link_obj(shackle_obj)
           shackle_obj.parent = shackle_pivot
 
-          # Machined Shackle Ball-Lock Notches on Both Legs
           for s_name, sx in [("ShackleNotch_L", -SHACKLE_HALF_SPAN), ("ShackleNotch_R", SHACKLE_HALF_SPAN)]:
               bm_n = bmesh.new()
               bmesh.ops.create_cone(bm_n, cap_ends=True, cap_tris=False, segments=28,
@@ -891,7 +850,6 @@ jobs:
               n_obj = make_mesh_obj(s_name, bm_n, mat_dark_steel)
               n_obj.parent = shackle_pivot
 
-          # Visible Bottom Shackle Eject Spring (under right leg of shackle!)
           def make_helical_spring(name, radius, height, turns, wire_r, mat, invert_up=False):
               cdata = bpy.data.curves.new(name + "_Curve", type='CURVE')
               cdata.dimensions = '3D'
@@ -935,7 +893,6 @@ jobs:
           def make_driver_pin(name, radius, length, mat, spool=False):
               bm = bmesh.new()
               if spool:
-                  # Authentic security spool driver pin (top/bottom flanges + narrow waist)
                   flange_h = length * 0.24
                   waist_h = length * 0.52
                   bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=32,
@@ -972,7 +929,6 @@ jobs:
               sp.location = (px, PLUG_Y, CHAMBER_TOP_Z)
               springs.append(sp)
 
-          # Illustrative Warm-Gold Shear-Line Optical Plane (Act 4 reveal visual aid)
           bm_sh = bmesh.new()
           bmesh.ops.create_cube(bm_sh, size=1.0)
           bmesh.ops.scale(bm_sh, vec=(0.036, 0.013, 0.00038), verts=bm_sh.verts)
@@ -1022,12 +978,10 @@ jobs:
           add_bevel(key_blade, width=0.00018, segments=2)
           key_blade.parent = key_pivot
 
-          # Milled Warding Grooves along both faces of Key Blade
           for y_side in (-half_t - 0.0001, half_t + 0.0001):
               groove = make_box(f"KeyWardingRib_{'F' if y_side<0 else 'B'}", -0.009, y_side, -0.0022, 0.035, 0.00045, 0.0013, mat_dark_steel, 0.0001, 2)
               groove.parent = key_pivot
 
-          # Machined Key Bow with Chamfered Shoulder & Keyring Ring Cutout Detail
           bm_bow = bmesh.new()
           bmesh.ops.create_cone(bm_bow, cap_ends=True, cap_tris=False, segments=36,
                                 radius1=0.0132, radius2=0.0132, depth=0.0028)
@@ -1038,7 +992,6 @@ jobs:
           add_bevel(key_bow, width=0.00045, segments=3)
           key_bow.parent = key_pivot
 
-          # Dark Recessed Keyring Hole Collar on Bow
           bm_kh = bmesh.new()
           bmesh.ops.create_cone(bm_kh, cap_ends=True, cap_tris=False, segments=24,
                                 radius1=0.0032, radius2=0.0032, depth=0.0032)
@@ -1072,18 +1025,16 @@ jobs:
                       return PLUG_Z + z1 + u * (z2 - z1)
               return PLUG_Z - 0.010
 
-          # Act frame boundaries mapped from the 10 shots
-          f_act1_start, f_act1_end = SHOTS[0][0], SHOTS[1][1]  # Shots 1-2
-          f_act2_start, f_act2_end = SHOTS[2][0], SHOTS[3][1]  # Shots 3-4
-          f_s5_start, f_s5_end     = SHOTS[4]                  # Shot 5: Blocked plug
-          f_s6_start, f_s6_end     = SHOTS[5]                  # Shot 6: Key enters
-          f_s7_start, f_s7_end     = SHOTS[6]                  # Shot 7: Spring macro
-          f_s8_start, f_s8_end     = SHOTS[7]                  # Shot 8: Shear reveal
-          f_s9_start, f_s9_end     = SHOTS[8]                  # Shot 9: 90-deg turn & balls
-          f_s10_start, f_s10_end   = SHOTS[9]                  # Shot 10: Re-seal & shackle pop
+          f_act1_start, f_act1_end = SHOTS[0][0], SHOTS[1][1]
+          f_act2_start, f_act2_end = SHOTS[2][0], SHOTS[3][1]
+          f_s5_start, f_s5_end     = SHOTS[4]
+          f_s6_start, f_s6_end     = SHOTS[5]
+          f_s7_start, f_s7_end     = SHOTS[6]
+          f_s8_start, f_s8_end     = SHOTS[7]
+          f_s9_start, f_s9_end     = SHOTS[8]
+          f_s10_start, f_s10_end   = SHOTS[9]
 
           for frame in range(1, TOTAL_FRAMES + 1):
-              # A) Key Insertion X
               if frame <= f_act1_end:
                   u = smoothstep((frame - f_act1_start) / max(1, f_act1_end - f_act1_start))
                   key_x = -0.072 + 0.032 * u
@@ -1095,7 +1046,6 @@ jobs:
               else:
                   key_x = 0.0
 
-              # B) Plug & Key Rotation
               rot_x = 0.0
               if f_s5_start <= frame <= f_s5_end:
                   u5 = (frame - f_s5_start) / max(1, f_s5_end - f_s5_start)
@@ -1115,7 +1065,6 @@ jobs:
               plug_pivot.rotation_euler = (rot_x, 0.0, 0.0)
               plug_pivot.keyframe_insert("rotation_euler", frame=frame)
 
-              # C) Exact Pin Stack Heights & Helical Spring Compression
               for i in range(5):
                   px = PIN_XS[i]
                   rest_bottom = SHEAR_Z - KEY_PIN_LEN[i] - REST_DROP[i]
@@ -1147,7 +1096,6 @@ jobs:
                   springs[i].scale = (1.0, 1.0, spring_h / SPRING_UNIT_H)
                   springs[i].keyframe_insert("scale", frame=frame)
 
-              # D) Faceplate Cutaway Animation (Opens in Shot 3-4, Re-seals in Shot 10)
               if frame < f_act2_start:
                   fp_loc = (0.0, 0.0, 0.0)
               elif frame <= SHOTS[2][1]:
@@ -1167,7 +1115,6 @@ jobs:
                   fp_child.hide_render = fp_hidden
                   fp_child.keyframe_insert("hide_render", frame=frame)
 
-              # E) Double Steel Bearing Balls Retraction (Shot 9) & Shackle Spring Launch (Shot 10)
               if frame < f_s9_start:
                   ball_shift = 0.0
               elif frame <= f_s9_end:
@@ -1193,11 +1140,9 @@ jobs:
               shackle_pivot.location = (0.0, 0.0, shackle_z)
               shackle_pivot.keyframe_insert("location", frame=frame)
 
-              # Expand bottom shackle eject spring as shackle launches upward!
               shackle_spring.scale = (1.0, 1.0, (0.024 + shackle_z * 0.85) / EJECT_UNIT_H)
               shackle_spring.keyframe_insert("scale", frame=frame)
 
-              # F) Shear Line Visual Aid (Shot 8 only)
               if f_s8_start <= frame <= f_s8_end:
                   u8 = (frame - f_s8_start) / max(1, f_s8_end - f_s8_start)
                   glow = math.sin(math.pi * u8) ** 0.7
@@ -1206,7 +1151,6 @@ jobs:
                   shear_mix_node.inputs["Fac"].default_value = 0.0
               shear_mix_node.inputs["Fac"].keyframe_insert("default_value", frame=frame)
 
-              # G) Interior Cavity Light (active Shots 3-9)
               if f_act2_start <= frame <= f_s9_end:
                   interior_light.data.energy = 3.2
               else:
@@ -1214,23 +1158,11 @@ jobs:
               interior_light.data.keyframe_insert("energy", frame=frame)
 
           # --------------------------------------------------------------------
-          # 11. 10-ANGLE CINEMATOGRAPHY CONTROLLER (PER-FRAME HARD CUTS + ROLL)
+          # 11. 10-CAMERA TIMELINE MARKER SYSTEM (ZERO MOTION-BLUR SMEAR ON CUTS)
           # --------------------------------------------------------------------
           hero_target = bpy.data.objects.new("hero_target_empty", None)
           hero_target.location = (0.0, 0.0, 0.044)
           link_obj(hero_target)
-
-          cam_data = bpy.data.cameras.new("HeroCamera")
-          cam_data.sensor_width = 36.0
-          cam_data.clip_start = 0.002
-          cam_data.clip_end = 10.0
-          cam_data.dof.use_dof = True
-          cam_data.dof.focus_object = hero_target
-          cam_data.dof.aperture_fstop = 5.6
-
-          cam_obj = bpy.data.objects.new("HeroCamera", cam_data)
-          link_obj(cam_obj)
-          scene.camera = cam_obj
 
           def look_at_euler(cam_pos, target_pos, roll_deg=0.0):
               direction = Vector(target_pos) - Vector(cam_pos)
@@ -1246,32 +1178,37 @@ jobs:
                       a[1] + (b[1] - a[1]) * u,
                       a[2] + (b[2] - a[2]) * u)
 
-          # 10 distinct camera shots: (cam_start, cam_end, tgt_start, tgt_end, lens_start, lens_end, fstop, use_dof, roll_deg)
           SHOT_SPECS = [
-              # Shot 1: Low-Angle Heroic Worm's-Eye 3/4 Establishing (35mm)
               ((-0.105, -0.175, 0.026), (-0.088, -0.155, 0.036), (-0.006, 0.0, 0.048), (-0.002, 0.0, 0.046), 35.0, 38.0, 5.6, True,  0.0),
-              # Shot 2: Tight Over-the-Keyway Barrel Push-In (85mm)
               ((-0.115, -0.055, 0.030), (-0.092, -0.036, 0.026), (-0.026, 0.0, 0.022), (-0.024, 0.0, 0.022), 85.0, 90.0, 5.6, True,  0.0),
-              # Shot 3: High-Angle 45-deg Architectural Top-Down Cutaway Reveal (50mm)
               ((-0.068, -0.135, 0.142), (-0.022, -0.140, 0.118), ( 0.000, 0.0, 0.038), ( 0.000, 0.0, 0.036), 50.0, 52.0, 7.1, True,  0.0),
-              # Shot 4: Clean Orthographic-Style Side Elevation Sweep (70mm)
               ((-0.018, -0.148, 0.036), ( 0.012, -0.144, 0.036), (-0.004, 0.0, 0.036), ( 0.002, 0.0, 0.036), 70.0, 72.0, 7.1, True,  0.0),
-              # Shot 5: Dutch-Tilt Extreme Macro Grazing Shot on Blocked Driver Pins (100mm, 8-deg roll)
               ((-0.026, -0.068, 0.032), (-0.004, -0.065, 0.031), (-0.008, 0.0, 0.029), (-0.002, 0.0, 0.029), 100.0, 102.0, 8.0, True, 8.0),
-              # Shot 6: Dynamic Key-Tip Tracking Pan from Pin 1 to Pin 5 (75mm)
               ((-0.014, -0.074, 0.025), ( 0.009, -0.072, 0.027), (-0.011, 0.0, 0.026), ( 0.005, 0.0, 0.028), 75.0, 75.0, 8.0, True,  0.0),
-              # Shot 7: Low-Angle Upward Worm's-Eye Spring Macro (95mm, DOF OFF for total sharpness)
               ((-0.012, -0.066, 0.015), ( 0.008, -0.064, 0.019), (-0.003, 0.0, 0.041), ( 0.001, 0.0, 0.042), 95.0, 98.0, 8.0, False, -4.0),
-              # Shot 8: Dead-Center Symmetrical Shear-Line Push-In (85mm)
               ((-0.003, -0.088, 0.0284), (-0.003, -0.062, 0.0284), (-0.003, 0.0, 0.0284), (-0.003, 0.0, 0.0284), 85.0, 90.0, 8.0, True, 0.0),
-              # Shot 9: Dynamic Rear-Upper Crane Orbit (Plug Rotation -> Double Ball Lock & Eject Spring, 50mm)
               (( 0.056, -0.098, 0.024), ( 0.036, -0.112, 0.076), ( 0.004, 0.0, 0.028), ( 0.002, 0.0, 0.050), 50.0, 52.0, 7.1, True,  0.0),
-              # Shot 10: Heroic Rising Pullback & Slight Orbit Finale (42mm)
               ((-0.042, -0.145, 0.052), (-0.086, -0.198, 0.082), ( 0.000, 0.0, 0.050), ( 0.000, 0.0, 0.056), 42.0, 44.0, 5.6, True,  0.0),
           ]
 
           for shot_idx, (a, b) in enumerate(SHOTS):
               c0, c1, t0, t1, l0, l1, fstop, use_dof, roll_deg = SHOT_SPECS[shot_idx]
+              cam_data = bpy.data.cameras.new(f"HeroCamera_{shot_idx+1:02d}")
+              cam_data.sensor_width = 36.0
+              cam_data.clip_start = 0.002
+              cam_data.clip_end = 10.0
+              cam_data.dof.use_dof = use_dof
+              cam_data.dof.focus_object = hero_target
+              cam_data.dof.aperture_fstop = fstop
+
+              cam_obj = bpy.data.objects.new(f"HeroCamera_{shot_idx+1:02d}", cam_data)
+              link_obj(cam_obj)
+              if shot_idx == 0:
+                  scene.camera = cam_obj
+
+              marker = scene.timeline_markers.new(f"CAM_{shot_idx+1:02d}", frame=a)
+              marker.camera = cam_obj
+
               span = max(1, b - a)
               for frame in range(a, b + 1):
                   u = smoothstep((frame - a) / span)
@@ -1284,19 +1221,11 @@ jobs:
                   cam_obj.keyframe_insert("location", frame=frame)
                   cam_obj.keyframe_insert("rotation_euler", frame=frame)
 
+                  cam_data.lens = lens
+                  cam_data.keyframe_insert("lens", frame=frame)
+
                   hero_target.location = tloc
                   hero_target.keyframe_insert("location", frame=frame)
-
-                  cam_data.lens = lens
-                  cam_data.dof.aperture_fstop = fstop
-                  cam_data.dof.use_dof = use_dof
-                  cam_data.keyframe_insert("lens", frame=frame)
-                  cam_data.dof.keyframe_insert("aperture_fstop", frame=frame)
-                  cam_data.dof.keyframe_insert("use_dof", frame=frame)
-
-                  # Disable motion blur on exact hard-cut frames so camera cuts never smear
-                  scene.render.use_motion_blur = (frame != a)
-                  scene.render.keyframe_insert("use_motion_blur", frame=frame)
 
           # --------------------------------------------------------------------
           # 12. PACK ALL EXTERNAL RESOURCES & SAVE WITH ABSOLUTE PATH
@@ -1329,13 +1258,14 @@ jobs:
           assert sc.render.engine == 'CYCLES', f"Expected CYCLES, got {sc.render.engine}"
           assert sc.cycles.device == 'CPU', f"Expected CPU, got {sc.cycles.device}"
           assert sc.camera is not None, "Active camera is missing"
+          assert len(sc.timeline_markers) == 10, f"Expected 10 camera markers, got {len(sc.timeline_markers)}"
           assert sc.frame_start == 1 and sc.frame_end == expected_frames, \
               f"Frame range mismatch: {sc.frame_start}..{sc.frame_end} vs 1..{expected_frames}"
           assert sc.render.resolution_x == 1080 and sc.render.resolution_y == 1920, \
               f"Resolution mismatch: {sc.render.resolution_x}x{sc.render.resolution_y}"
           assert sc.render.fps == 30, f"FPS mismatch: {sc.render.fps}"
           print(f"[QC] project.blend verified: {len(bpy.data.objects)} objects, "
-                f"camera={sc.camera.name}, frames=1..{sc.frame_end}, samples={sc.cycles.samples}")
+                f"{len(sc.timeline_markers)} camera markers, frames=1..{sc.frame_end}, samples={sc.cycles.samples}")
           PYEOF
 
           ./blender_bin/blender -b "$(pwd)/project.blend" --python-exit-code 1 -P validate_blend.py
@@ -1430,7 +1360,6 @@ jobs:
                   add_tone(t0, 0.06, base_freq * 2.41, base_freq * 2.35, amp * 0.55, pan, 0.001, 65.0, 0.05)
                   add_tone(t0, 0.04, 180.0, 95.0, amp * 0.45, pan, 0.001, 40.0, 0.25)
 
-              # Deep studio room tone
               lp_l, lp_r = 0.0, 0.0
               for i in range(N):
                   t = i / SR
@@ -1441,42 +1370,34 @@ jobs:
                   L[i] += (lp_l * 0.06 + hum) * fade
                   R[i] += (lp_r * 0.06 + hum) * fade
 
-              # Shot 1-2: Key approach + metallic barrel whoosh
               add_whoosh(scale_t(0.4), scale_t(1.4), 0.15, -0.4, 0.0)
               add_whoosh(scale_t(1.75), scale_t(1.1), 0.18, -0.2, 0.1)
 
-              # Shot 3-4: J-cut faceplate cutaway peel + metallic click
               add_whoosh(scale_t(2.75), scale_t(2.4), 0.28, -0.1, 0.35)
               add_metal_click(scale_t(3.05), 1180.0, 0.24, 0.1)
 
-              # Shot 5: Blocked driver pin torque clunks
               add_metal_click(scale_t(9.2),  660.0, 0.34, -0.15)
               add_metal_click(scale_t(9.55), 520.0, 0.25, -0.10)
               add_metal_click(scale_t(11.15), 700.0, 0.36, 0.05)
               add_metal_click(scale_t(11.50), 500.0, 0.26, 0.05)
 
-              # Shot 6: Key insertion slide + 5 pitch-stepped brass pin clicks
               add_whoosh(scale_t(13.4), scale_t(5.6), 0.17, -0.35, 0.35)
               pin_times = [14.3, 15.3, 16.3, 17.4, 18.5]
               pin_freqs = [1650.0, 1980.0, 1520.0, 2150.0, 1820.0]
               for idx, (pt, pf) in enumerate(zip(pin_times, pin_freqs)):
                   add_metal_click(scale_t(pt), pf, 0.36, -0.3 + 0.15 * idx)
 
-              # Shot 7: Spring tension hum + precision micro-settle
               add_tone(scale_t(19.8), scale_t(4.6), 205.0, 222.0, 0.055, 0.0, 0.35, 0.45, 0.08)
               add_metal_click(scale_t(23.6), 2450.0, 0.18, 0.15)
 
-              # Shot 8: Shear-line harmonic reveal (L-cut into Shot 9)
               add_tone(scale_t(25.05), scale_t(4.4), 523.25, 523.25, 0.22, -0.1, 0.14, 0.9, 0.0)
               add_tone(scale_t(25.10), scale_t(4.2), 783.99, 783.99, 0.15,  0.1, 0.18, 1.1, 0.0)
               add_tone(scale_t(25.05), scale_t(3.6), 130.81, 130.81, 0.20,  0.0, 0.22, 0.8, 0.0)
 
-              # Shot 9: Plug 90-deg turn + double steel ball retraction snap
               add_whoosh(scale_t(28.9), scale_t(2.6), 0.24, -0.2, 0.25)
               add_metal_click(scale_t(30.35), 960.0, 0.38, -0.25)
               add_metal_click(scale_t(30.58), 1080.0, 0.38, 0.25)
 
-              # Shot 10: Faceplate re-seal + spring-loaded shackle POP/SNAP payoff
               add_whoosh(scale_t(32.0), scale_t(1.3), 0.22, 0.2, -0.1)
               pop_t = scale_t(33.38)
               add_metal_click(pop_t, 1520.0, 0.58, 0.0)
@@ -1635,7 +1556,7 @@ jobs:
     name: "Merge, Master & Final QC"
     needs: [prepare, render]
     runs-on: ubuntu-latest
-    timeout-minutes: 130
+    timeout-minutes: 30
 
     steps:
       - name: Install FFmpeg
