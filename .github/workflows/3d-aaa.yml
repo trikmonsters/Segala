@@ -27,7 +27,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libglx-mesa0 \
-            libxkbcommon0 libsm6 libice6 libx11-6 xz-utils curl
+            libegl1 libegl-mesa0 libgles2 libxkbcommon0 libsm6 libice6 libx11-6 \
+            xz-utils curl
 
       - name: Restore or cache Blender 5.2.3 binary
         id: cache-blender
@@ -122,7 +123,6 @@ jobs:
               img[:, :, :3] += noise * np.array(var_lin, dtype=np.float32)
               if pattern is not None:
                   pattern(img, rng)
-              # Keep linear albedo inside realistic PBR bounds (0.04 .. 0.78)
               img[:, :, :3] = np.clip(img[:, :, :3], 0.04, 0.78)
               u8 = np.zeros((16, 16, 4), dtype=np.uint8)
               u8[:, :, :3] = srgb_u8(img[:, :, :3])
@@ -132,7 +132,6 @@ jobs:
               return path
 
           def pat_grass_side(img, rng):
-              # Rich dirt base with overhanging lush green grass top pixels
               for y in range(16):
                   for x in range(16):
                       depth = 4 + ((x * 7 + 3) % 3)
@@ -146,7 +145,6 @@ jobs:
                               img[y, x, :3] *= 0.65
 
           def pat_cobble(img, rng):
-              # Mortar lines between chiseled stones
               for y in range(16):
                   for x in range(16):
                       if y in (0, 5, 10, 15) or (y < 5 and x in (0, 7)) or (5 <= y < 10 and x in (3, 11)) or (y >= 10 and x in (1, 9)):
@@ -206,18 +204,13 @@ jobs:
                       if 5 <= y <= 10:
                           img[y, x, :3] = np.array([0.70, 0.68, 0.65]) + rng.uniform(-0.02, 0.02, 3)
                       else:
-                          # Vertical dynamite sticks
                           stripe = 0.05 if (x % 3 == 0) else 0.0
                           img[y, x, :3] = np.array([0.52 - stripe, 0.06, 0.05]) + rng.uniform(-0.02, 0.02, 3)
                       if y in (0, 4, 11, 15):
                           img[y, x, :3] = np.array([0.08, 0.07, 0.07])
-              # Pixel "TNT" lettering in band rows 6..9
               letters = [
-                  # T (x=1..3)
                   (1, 6), (2, 6), (3, 6), (2, 7), (2, 8), (2, 9),
-                  # N (x=6..9)
                   (6, 6), (6, 7), (6, 8), (6, 9), (7, 7), (8, 8), (9, 6), (9, 7), (9, 8), (9, 9),
-                  # T (x=12..14)
                   (12, 6), (13, 6), (14, 6), (13, 7), (13, 8), (13, 9),
               ]
               for (x, y) in letters:
@@ -302,7 +295,6 @@ jobs:
               if not ad or not ad.action:
                   return []
               act = ad.action
-              # Blender 5.0+ layered/slotted Actions API
               try:
                   from bpy_extras import anim_utils
                   if hasattr(ad, "action_slot") and ad.action_slot is not None:
@@ -502,16 +494,15 @@ jobs:
               if offset != (0.0, 0.0, 0.0):
                   bmesh.ops.translate(bm, vec=offset, verts=bm.verts)
               uv_layer = bm.loops.layers.uv.new("UVMap")
-              # Assign clean planar box UVs & top/side/bottom material slots before bevel
               for face in bm.faces:
                   n = face.normal
                   if multi_mat:
                       if n.z > 0.5:
-                          face.material_index = 0  # Top
+                          face.material_index = 0
                       elif n.z < -0.5:
-                          face.material_index = 2  # Bottom
+                          face.material_index = 2
                       else:
-                          face.material_index = 1  # Sides
+                          face.material_index = 1
                   for loop in face.loops:
                       co = loop.vert.co
                       if abs(n.z) > 0.5:
@@ -581,27 +572,22 @@ jobs:
           # =====================================================================
           # 5. SUNLIT VOXEL CANYON ENVIRONMENT (ZERO-CLIPPING SIGHTLINES)
           # =====================================================================
-          # Ground Z=0.0 is top surface of blocks placed at z_base = -1.0
           for ix in range(-7, 8):
               for iy in range(-7, 13):
-                  # Lava fissure runs along iy == 3 across ix in [-4..4]
                   if iy == 3 and -4 <= ix <= 4:
                       place_block("stone", ix, iy, -2)
                       place_block("lava", ix, iy, -1)
                       continue
-                  # Canyon central corridor floor (ix in [-4..4], iy in [-6..7])
                   if -4 <= ix <= 4 and iy <= 6:
                       kind = "cobble" if (abs(ix) <= 1 and iy in (-1, 0, 1, 2, 4, 5)) else "grass"
                       place_block(kind, ix, iy, -1)
                   else:
                       place_block("grass", ix, iy, -1)
 
-          # Hero Overlook Slab for Shot 1 at (0, -3.5) -> spanning ix in [-1..1], iy in [-4..-3] at z=0..1
           for ix in (-1, 0, 1):
               for iy in (-4, -3):
                   place_block("stone" if ix == 0 else "grass", ix, iy, 0)
 
-          # Left & Right Canyon Walls (ix <= -5 and ix >= 5) keeping corridor [-4.5, +4.5] 100% open
           for side in (-1, 1):
               for iy in range(-6, 13):
                   x_in = side * 5
@@ -616,24 +602,20 @@ jobs:
                   for iz in range(0, h2 + 1):
                       place_block("grass" if iz == h2 else "stone", x_far, iy, iz)
 
-          # Back Diamond Cliffside (iy >= 8, plus ore face at iy == 7)
           CRATER_REMOVE_BLOCKS = []
           BONUS_DIAMOND_BLOCKS = []
           HERO_ORE_BLOCK = None
 
           for ix in range(-4, 5):
               for iz in range(0, 6):
-                  # Inner cliff layer at iy == 8 (revealed after explosion!)
                   is_bonus = (iz in (0, 1, 2) and ix in (-2, -1, 0, 1, 2) and ((ix + iz) % 2 == 0))
                   b8 = place_block("diamond_ore" if is_bonus else ("grass" if iz == 5 else "stone"), ix, 8, iz)
                   if is_bonus:
                       BONUS_DIAMOND_BLOCKS.append(b8)
-                  # Deep backdrop wall iy == 9..10
                   place_block("grass" if iz == 5 else "stone", ix, 9, iz)
                   if iz < 5:
                       place_block("stone", ix, 10, iz)
 
-          # Outer cliff face at iy == 7 (blastable around center + hero diamond ore at (0, 7, 1))
           for ix in range(-4, 5):
               max_h = 5 if abs(ix) >= 3 else 4
               for iz in range(0, max_h):
@@ -649,7 +631,6 @@ jobs:
                       if abs(ix) <= 2 and iz <= 2:
                           CRATER_REMOVE_BLOCKS.append(blk)
 
-          # Voxel Oak Trees perched dramatically on canyon ledges
           SWAY_LEAVES = []
           def build_oak_tree(tx, ty, tz):
               for h in range(4):
@@ -674,7 +655,6 @@ jobs:
           build_oak_tree(-5, 9, 5)
           build_oak_tree(5, 9, 5)
 
-          # Swaying Tall Grass Tufts scattered on open ledges
           GRASS_BLADES = []
           blade_mesh = create_beveled_box_mesh("Mesh_GrassBlade", 0.08, 0.08, 0.42, offset=(0, 0, 0.21), bevel_w=0.005, segs=1)
           blade_mesh.materials.append(MATS["grass_top"])
@@ -690,7 +670,6 @@ jobs:
                   WORLD_COL.objects.link(b)
                   GRASS_BLADES.append(b)
 
-          # Animate subtle living wind sway on grass tufts
           for idx, b in enumerate(GRASS_BLADES):
               base_rx, base_ry, base_rz = b.rotation_euler
               for f in range(1, TOTAL_FRAMES + 1, 18):
@@ -701,10 +680,8 @@ jobs:
           # =====================================================================
           # 6. INTERACTIVE PROPS: TNT RING, PRESSURE PLATE, 0%->100% BUILDS
           # =====================================================================
-          # Redstone Pressure Plate right in front of the diamond vein
           pressure_plate = place_block("pressure_plate", 0, 6, 0, name="Redstone_Plate")
 
-          # 4 TNT Crates in an ambush ring (visible in Shots 3, 4, 6, 7; detonate at Frame 785)
           TNT_MAT_SIDE = MATS["tnt_side"].copy()
           TNT_MAT_TOP = MATS["tnt_top"].copy()
           tnt_mesh_live = create_beveled_box_mesh("Mesh_TNTLive", 1.0, 1.0, 1.0, bevel_w=0.01, segs=2, multi_mat=True)
@@ -727,7 +704,6 @@ jobs:
               WORLD_COL.objects.link(sp)
               TNT_SPARKS.append(sp)
 
-          # 0% -> 100% Cobblestone Stepping Bridge (Shot 4: Frames 315..390 across lava & toward ore)
           BRIDGE_BLOCKS = []
           for idx, (bx, by, bz) in enumerate([(0, 3, -0.05), (0, 4, 0.0), (1, 4, 0.0), (-1, 4, 0.0), (0, 5, 0.0)]):
               blk = place_block("cobble", bx, by, bz - 0.92, name=f"Bridge_Cobble_{idx}")
@@ -741,8 +717,6 @@ jobs:
               blk.keyframe_insert("scale", frame=f_pop + 7)
               BRIDGE_BLOCKS.append(blk)
 
-          # 0% -> 100% Emergency Obsidian Blast Shield (Shot 7: Frames 705..765 in front of Steve at y=5.0)
-          # Protects Steve from the explosion & stays intact as his hero pedestal in Shot 9!
           OBSIDIAN_SHIELD = []
           shield_coords = [
               (-1, 5.0, 0), (0, 5.0, 0), (1, 5.0, 0),
@@ -763,45 +737,38 @@ jobs:
           # =====================================================================
           # 7. HERO CHARACTER: STEVE (1:1 PROPORTIONS + LAYERED +0.025 3D DETAIL)
           # =====================================================================
-          # 1 block = 16 pixels = 1.0 unit (1 pixel = 0.0625 units)
           PX = 1.0 / 16.0
-          EXT = 0.025  # Extruded 3D micro-detail thickness
+          EXT = 0.025
 
           steve_root = bpy.data.objects.new("Steve_Root", None)
           scene.collection.objects.link(steve_root)
 
-          # Torso (8x4x12 px = 0.50 x 0.25 x 0.75) pivoted at waist Z=0.75
           steve_torso = bpy.data.objects.new("Steve_Torso_Pivot", None)
           steve_torso.parent = steve_root
           steve_torso.location = (0.0, 0.0, 12 * PX)
           scene.collection.objects.link(steve_torso)
 
           add_part("Steve_Torso", 8 * PX, 4 * PX, 12 * PX, (0, 0, 6 * PX), "shirt", steve_torso)
-          # Layered 3D Shirt Collar, Hem & Belt + Metallic Buckle (+0.025 extrusion)
           add_part("Steve_ShirtCollar", 8 * PX + EXT, 4 * PX + EXT, 1.6 * PX, (0, 0, 11.4 * PX), "shirt_trim", steve_torso)
           add_part("Steve_Belt", 8 * PX + EXT * 1.1, 4 * PX + EXT * 1.1, 1.6 * PX, (0, 0, 1.0 * PX), "belt", steve_torso)
           add_part("Steve_Buckle", 2.2 * PX, 1.0 * PX, 1.8 * PX, (0, 2 * PX + EXT * 0.75, 1.0 * PX), "buckle", steve_torso)
 
-          # Head (8x8x8 px = 0.50^3) pivoted at neck Z=+0.75 above waist
           steve_head = bpy.data.objects.new("Steve_Head_Pivot", None)
           steve_head.parent = steve_torso
           steve_head.location = (0.0, 0.0, 12 * PX)
           scene.collection.objects.link(steve_head)
 
           add_part("Steve_Head", 8 * PX, 8 * PX, 8 * PX, (0, 0, 4 * PX), "skin", steve_head)
-          # Extruded 3D Hair Cap, Back Hair, Sideburns, Beard, and Crisp Eyes (+0.025)
           add_part("Steve_HairTop", 8 * PX + EXT * 2, 8 * PX + EXT * 2, 2.2 * PX + EXT, (0, 0, 7.0 * PX), "hair", steve_head)
           add_part("Steve_HairBack", 8 * PX + EXT * 2, 2.5 * PX + EXT, 5.2 * PX, (0, -3.0 * PX - EXT * 0.5, 4.4 * PX), "hair", steve_head)
           add_part("Steve_SideburnL", 1.2 * PX + EXT, 4.5 * PX, 3.2 * PX, (-4 * PX - EXT * 0.4, -0.5 * PX, 5.2 * PX), "hair", steve_head)
           add_part("Steve_SideburnR", 1.2 * PX + EXT, 4.5 * PX, 3.2 * PX, (4 * PX + EXT * 0.4, -0.5 * PX, 5.2 * PX), "hair", steve_head)
           add_part("Steve_Beard", 4.2 * PX, 0.8 * PX + EXT * 0.8, 1.8 * PX, (0, 4 * PX + EXT * 0.4, 1.1 * PX), "hair", steve_head)
-          # Eyes on +Y face (facing forward)
           add_part("Steve_EyeL_W", 1.0 * PX, 0.4 * PX, 1.0 * PX, (-2.5 * PX, 4 * PX + 0.006, 4.2 * PX), "eye_white", steve_head, bevel_w=0.002)
           add_part("Steve_EyeL_I", 1.0 * PX, 0.5 * PX, 1.0 * PX, (-1.5 * PX, 4 * PX + 0.008, 4.2 * PX), "eye_iris", steve_head, bevel_w=0.002)
           add_part("Steve_EyeR_W", 1.0 * PX, 0.4 * PX, 1.0 * PX, (2.5 * PX, 4 * PX + 0.006, 4.2 * PX), "eye_white", steve_head, bevel_w=0.002)
           add_part("Steve_EyeR_I", 1.0 * PX, 0.5 * PX, 1.0 * PX, (1.5 * PX, 4 * PX + 0.008, 4.2 * PX), "eye_iris", steve_head, bevel_w=0.002)
 
-          # Arms (4x4x12 px) pivoted at shoulders (X=+-6 px, Z=+11 px above waist)
           steve_arm_l = bpy.data.objects.new("Steve_ArmL_Pivot", None)
           steve_arm_l.parent = steve_torso
           steve_arm_l.location = (-6 * PX, 0.0, 11 * PX)
@@ -816,7 +783,6 @@ jobs:
           add_part("Steve_ArmR_Skin", 4 * PX, 4 * PX, 12 * PX, (0, 0, -5 * PX), "skin", steve_arm_r)
           add_part("Steve_SleeveR", 4 * PX + EXT * 1.4, 4 * PX + EXT * 1.4, 4.4 * PX, (0, 0, -1.2 * PX), "shirt", steve_arm_r)
 
-          # Legs (4x4x12 px) pivoted at hips (X=+-2 px, Z=12 px)
           steve_leg_l = bpy.data.objects.new("Steve_LegL_Pivot", None)
           steve_leg_l.parent = steve_root
           steve_leg_l.location = (-2 * PX, 0.0, 12 * PX)
@@ -831,7 +797,6 @@ jobs:
           add_part("Steve_LegR", 4 * PX, 4 * PX, 12 * PX, (0, 0, -6 * PX), "pants", steve_leg_r)
           add_part("Steve_BootR", 4 * PX + EXT * 1.3, 4 * PX + EXT * 1.5, 2.8 * PX, (0, 0.008, -10.6 * PX), "boots", steve_leg_r)
 
-          # Authentic Voxel Diamond Pickaxe parented to Steve's right hand
           pickaxe_pivot = bpy.data.objects.new("Diamond_Pickaxe", None)
           pickaxe_pivot.parent = steve_arm_r
           pickaxe_pivot.location = (0.0, 2.5 * PX, -9.8 * PX)
@@ -843,7 +808,6 @@ jobs:
           add_part("Pick_TipFront", 1.4 * PX, 2.4 * PX, 1.5 * PX, (0, 3.2 * PX, 9.1 * PX), "diamond_gem", pickaxe_pivot, bevel_w=0.006)
           add_part("Pick_TipBack", 1.4 * PX, 2.4 * PX, 1.5 * PX, (0, -3.2 * PX, 9.1 * PX), "diamond_gem", pickaxe_pivot, bevel_w=0.006)
 
-          # Hero Glowing Diamond Gem (drops in Shot 5, clutched by Steve in Shots 7-9)
           hero_diamond = bpy.data.objects.new("Hero_Diamond_Gem", None)
           scene.collection.objects.link(hero_diamond)
           add_part("Gem_Core", 0.24, 0.24, 0.24, (0, 0, 0), "diamond_gem", hero_diamond, bevel_w=0.025)
@@ -866,7 +830,6 @@ jobs:
           creeper_head.location = (0, 0, 18 * PX)
           scene.collection.objects.link(creeper_head)
           add_part("Creeper_Head", 8 * PX, 8 * PX, 8 * PX, (0, 0, 4 * PX), "creeper_live", creeper_head)
-          # Iconic 3D Recessed/Extruded Creeper Face on +Y side
           add_part("Cr_EyeL", 2 * PX, 0.5 * PX, 2 * PX, (-2 * PX, 4 * PX + 0.008, 5 * PX), "creeper_face", creeper_head, bevel_w=0.002)
           add_part("Cr_EyeR", 2 * PX, 0.5 * PX, 2 * PX, (2 * PX, 4 * PX + 0.008, 5 * PX), "creeper_face", creeper_head, bevel_w=0.002)
           add_part("Cr_Nose", 2 * PX, 0.5 * PX, 2 * PX, (0, 4 * PX + 0.008, 3.2 * PX), "creeper_face", creeper_head, bevel_w=0.002)
@@ -885,7 +848,6 @@ jobs:
           # =====================================================================
           # 9. VFX: MINING SHARDS, VOXEL FIREBALL, SHOCKWAVE, DEBRIS & COMIC BONK
           # =====================================================================
-          # Mining shards (burst in Shot 5 at frames 445, 475, 505)
           MINING_SHARDS = []
           shard_stone = create_beveled_box_mesh("Mesh_ShardStone", 0.14, 0.14, 0.14, bevel_w=0.01, segs=1)
           shard_stone.materials.append(MATS["stone"])
@@ -917,7 +879,6 @@ jobs:
                   sh.keyframe_insert("scale", frame=f_burst + 28)
                   MINING_SHARDS.append(sh)
 
-          # Layered Voxel Explosion Fireball + Shockwave + Smoke (Frame 785..895 in Slow-Mo!)
           FIRE_BLOBS = []
           fire_core_m = create_beveled_box_mesh("Mesh_FireCore", 1.0, 1.0, 1.0, bevel_w=0.08, segs=2)
           fire_core_m.materials.append(MATS["fire_core"])
@@ -953,7 +914,6 @@ jobs:
               fb.keyframe_insert("scale", frame=888 if i < 11 else 912)
               FIRE_BLOBS.append(fb)
 
-          # Expanding Voxel Shockwave Ring
           bpy.ops.mesh.primitive_torus_add(major_radius=1.0, minor_radius=0.07, major_segments=24, minor_segments=8, location=EXPL_CENTER)
           shockwave = bpy.context.active_object
           shockwave.name = "Explosion_Shockwave"
@@ -968,7 +928,6 @@ jobs:
           shockwave.scale = (0.0001, 0.0001, 0.0001)
           shockwave.keyframe_insert("scale", frame=836)
 
-          # 44 Tumbling Shattered Voxel Debris Cubes in Stylized Slow-Motion (Frames 784..905)
           debris_meshes = [
               create_beveled_box_mesh("Mesh_DebStone", 0.28, 0.28, 0.28, bevel_w=0.012, segs=1),
               create_beveled_box_mesh("Mesh_DebDirt", 0.24, 0.24, 0.24, bevel_w=0.012, segs=1),
@@ -984,7 +943,7 @@ jobs:
               dm = debris_meshes[d % len(debris_meshes)]
               deb = bpy.data.objects.new(f"Debris_{d}", dm)
               scene.collection.objects.link(deb)
-              ang = random.uniform(-math.pi * 0.95, -math.pi * 0.05)  # Blast forward/outward into open canyon
+              ang = random.uniform(-math.pi * 0.95, -math.pi * 0.05)
               spd = random.uniform(2.6, 6.2)
               vz = random.uniform(2.8, 6.4)
               p0 = EXPL_CENTER + Vector((random.uniform(-1.4, 1.4), random.uniform(-0.5, 0.7), random.uniform(-0.3, 1.0)))
@@ -996,7 +955,6 @@ jobs:
               deb.keyframe_insert("scale", frame=783)
               deb.scale = (1.0, 1.0, 1.0)
               deb.keyframe_insert("scale", frame=785)
-              # Slow-motion physics (effective time dilated 0.28x during Shot 8)
               for step in range(0, 121, 10):
                   t_slomo = (step / 30.0) * 0.30
                   pos = p0 + vel * t_slomo + Vector((0, 0, -4.9 * t_slomo * t_slomo))
@@ -1009,7 +967,6 @@ jobs:
                   deb.scale = (0.0001, 0.0001, 0.0001)
                   deb.keyframe_insert("scale", frame=910)
 
-          # Comedic Punchline Dirt Block bonking Steve's head at Frame 955 (Shot 9)
           bonk_block = bpy.data.objects.new("Comic_Bonk_Dirt", create_beveled_box_mesh("Mesh_BonkDirt", 0.34, 0.34, 0.34, bevel_w=0.015, segs=2))
           bonk_block.data.materials.append(MATS["dirt"])
           scene.collection.objects.link(bonk_block)
@@ -1020,7 +977,7 @@ jobs:
           bonk_block.scale = (1.0, 1.0, 1.0)
           bonk_block.keyframe_insert("scale", frame=935)
           bonk_block.keyframe_insert("location", frame=935)
-          bonk_block.location = (0.0, 5.0, 4.18)  # Bonks top of Steve's head (standing on Obsidian Z=2.0 + 2.0 height)
+          bonk_block.location = (0.0, 5.0, 4.18)
           bonk_block.rotation_euler = (0.4, 0.2, 0.5)
           bonk_block.keyframe_insert("location", frame=955)
           bonk_block.keyframe_insert("rotation_euler", frame=955)
@@ -1032,7 +989,6 @@ jobs:
           bonk_block.keyframe_insert("location", frame=988)
           bonk_block.keyframe_insert("rotation_euler", frame=988)
 
-          # Hide destroyed cliff blocks + TNT + Creeper instantaneously at detonation frame 785
           for blk in CRATER_REMOVE_BLOCKS + TNT_BLOCKS:
               blk.scale = (1.0, 1.0, 1.0)
               blk.keyframe_insert("scale", frame=1)
@@ -1070,7 +1026,6 @@ jobs:
                   steve_leg_r.rotation_euler = leg_r
                   steve_leg_r.keyframe_insert("rotation_euler", frame=f)
 
-          # SHOT 1 (Frames 1-90): Hero standing tall on overlook (0, -3.5, 1.0), breathing & raising pickaxe
           key_steve(1, pos=(0.0, -3.5, 1.0), rot=(0, 0, 0.12), head=(-0.08, 0, -0.15), torso=(0.04, 0, 0),
                     arm_l=(0.12, 0.08, 0), arm_r=(0.38, -0.06, 0), leg_l=(0.05, 0, 0), leg_r=(-0.05, 0, 0))
           key_steve(45, pos=(0.0, -3.5, 1.0), rot=(0, 0, 0.02), head=(-0.12, 0, 0.08), torso=(0.08, 0, 0),
@@ -1078,15 +1033,12 @@ jobs:
           key_steve(88, pos=(0.0, -3.5, 1.0), rot=(0, 0, 0.0), head=(-0.14, 0, 0.0), torso=(0.12, 0, 0),
                     arm_l=(0.24, 0.12, 0), arm_r=(0.55, -0.08, 0), leg_l=(0.10, 0, 0), leg_r=(-0.10, 0, 0))
 
-          # SHOT 2 (Frames 91-180): Full sprint down canyon (Y=-1.8 -> 5.4) with dramatic lava jump at Y=3.0!
           for f in range(91, 181, 4):
               t = (f - 91) / 89.0
               y = -1.8 + t * 7.2
-              # Parabolic jump arc over lava trench at y in [2.0, 4.0]
               if 2.0 <= y <= 4.0:
                   u = (y - 2.0) / 2.0
                   z = math.sin(u * math.pi) * 1.18
-                  sw = 0.72
                   key_steve(f, pos=(0.0, y, z), rot=(0, 0, 0),
                             head=(0.10, 0, 0), torso=(0.24, 0, 0),
                             arm_l=(1.15, 0.16, 0), arm_r=(0.95, -0.14, 0),
@@ -1100,7 +1052,6 @@ jobs:
                             arm_l=(-sw * 0.9, 0.08, 0), arm_r=(sw * 0.8 + 0.35, -0.08, 0),
                             leg_l=(sw, 0, 0), leg_r=(-sw, 0, 0))
 
-          # SHOT 3 (Frames 181-300): Skids to stop facing Diamond Ore cliffside (0, 5.75, 0), eager look around
           key_steve(181, pos=(0.0, 5.45, 0.0), rot=(0, 0, 0), head=(0.05, 0, 0), torso=(-0.12, 0, 0),
                     arm_l=(0.4, 0.2, 0), arm_r=(0.55, -0.1, 0), leg_l=(0.42, 0, 0), leg_r=(-0.38, 0, 0))
           key_steve(215, pos=(0.0, 5.85, 0.0), rot=(0, 0, 0), head=(0.12, 0, -0.18), torso=(0.06, 0, 0),
@@ -1110,7 +1061,6 @@ jobs:
           key_steve(300, pos=(0.0, 6.0, 0.0), rot=(0, 0, 0), head=(0.06, 0, 0.0), torso=(0.10, 0, 0),
                     arm_l=(0.20, 0.10, 0), arm_r=(0.65, -0.06, 0), leg_l=(0.0, 0, 0), leg_r=(0.0, 0, 0))
 
-          # SHOT 4 (Frames 301-420): Steps on pressure plate & builds cobblestone bridge 0%->100%, arm gestures
           for f in range(306, 418, 14):
               swing = 1.05 if ((f // 14) % 2 == 0) else 0.35
               key_steve(f, pos=(0.0, 6.0, 0.0), rot=(0, 0, 0.08 * math.sin(f * 0.2)),
@@ -1118,58 +1068,47 @@ jobs:
                         arm_l=(swing, 0.12, 0), arm_r=(0.65, -0.08, 0),
                         leg_l=(0.08, 0, 0), leg_r=(-0.08, 0, 0))
 
-          # SHOT 5 (Frames 421-540): 3 Power Pickaxe Swings into Diamond Ore at (0, 7, 1)!
           key_steve(421, pos=(0.0, 6.05, 0.0), rot=(0, 0, 0.0), head=(0.10, 0, 0), torso=(0.08, 0, 0),
                     arm_l=(0.25, 0.14, 0), arm_r=(1.85, -0.10, 0), leg_l=(0.12, 0, 0), leg_r=(-0.12, 0, 0))
           for f_hit in (445, 475, 505):
-              # Wind-up back
               key_steve(f_hit - 12, pos=(0.0, 6.02, 0.0), rot=(0, 0, -0.16), head=(0.12, 0, 0.12), torso=(-0.14, 0, -0.18),
                         arm_l=(0.30, 0.15, 0), arm_r=(2.25, -0.12, 0), leg_l=(0.14, 0, 0), leg_r=(-0.14, 0, 0))
-              # Impact strike forward!
               key_steve(f_hit, pos=(0.0, 6.14, 0.0), rot=(0, 0, 0.14), head=(0.02, 0, -0.08), torso=(0.24, 0, 0.16),
                         arm_l=(0.15, 0.18, 0), arm_r=(0.62, -0.04, 0), leg_l=(0.22, 0, 0), leg_r=(-0.22, 0, 0))
-              # Recoil bounce
               key_steve(f_hit + 6, pos=(0.0, 6.08, 0.0), rot=(0, 0, 0.04), head=(0.06, 0, 0), torso=(0.12, 0, 0.05),
                         arm_l=(0.22, 0.14, 0), arm_r=(1.15, -0.08, 0), leg_l=(0.12, 0, 0), leg_r=(-0.12, 0, 0))
           key_steve(538, pos=(0.0, 6.05, 0.0), rot=(0, 0, 0), head=(0.15, 0, 0), torso=(0.04, 0, 0),
                     arm_l=(0.95, 0.18, 0), arm_r=(0.95, -0.18, 0), leg_l=(0.05, 0, 0), leg_r=(-0.05, 0, 0))
 
-          # SHOT 6 (Frames 541-660): Steve admires diamond obliviously while Creeper & TNT ignite behind him
           key_steve(580, pos=(0.0, 6.05, 0.0), rot=(0, 0, 0.08), head=(0.12, 0, 0.05), torso=(0.02, 0, 0),
                     arm_l=(1.05, 0.22, 0), arm_r=(0.85, -0.15, 0), leg_l=(0.05, 0, 0), leg_r=(-0.05, 0, 0))
           key_steve(658, pos=(0.0, 6.05, 0.0), rot=(0, 0, 0.25), head=(0.08, 0, 0.45), torso=(0.04, 0, 0.15),
                     arm_l=(1.05, 0.22, 0), arm_r=(0.85, -0.15, 0), leg_l=(0.05, 0, 0), leg_r=(-0.05, 0, 0))
 
-          # SHOT 7 (Frames 661-780): Panic whip-around! Arms flail up, then frantic Obsidian Blast Shield build (708..765)
           key_steve(666, pos=(0.0, 6.05, 0.28), rot=(0, 0, math.radians(155)), head=(0.18, 0, 0.15), torso=(-0.12, 0, 0),
                     arm_l=(2.55, 0.35, 0), arm_r=(2.55, -0.35, 0), leg_l=(0.35, 0, 0), leg_r=(-0.35, 0, 0))
           key_steve(682, pos=(0.0, 6.0, 0.0), rot=(0, 0, math.radians(175)), head=(-0.06, 0, -0.35), torso=(0.12, 0, 0),
                     arm_l=(2.35, 0.45, 0), arm_r=(2.35, -0.45, 0), leg_l=(0.15, 0, 0), leg_r=(-0.15, 0, 0))
           key_steve(698, pos=(0.0, 5.95, 0.0), rot=(0, 0, math.radians(180)), head=(-0.08, 0, 0.35), torso=(0.14, 0, 0),
                     arm_l=(2.20, 0.40, 0), arm_r=(2.20, -0.40, 0), leg_l=(0.12, 0, 0), leg_r=(-0.12, 0, 0))
-          # Frantic block placing gestures toward y=5.0 Obsidian Shield (standing at y=5.85 behind shield)
           for idx, f in enumerate(range(708, 764, 9)):
               a = 1.65 if (idx % 2 == 0) else 0.75
               key_steve(f, pos=(0.0, 5.90, 0.0), rot=(0, 0, math.radians(180 + (idx % 3 - 1) * 18)),
                         head=(-0.18, 0, 0), torso=(0.22, 0, 0),
                         arm_l=(a, 0.18, 0), arm_r=(2.2 - a, -0.18, 0),
                         leg_l=(0.14, 0, 0), leg_r=(-0.14, 0, 0))
-          # Crouch tightly behind Obsidian Blast Shield before detonation!
           key_steve(776, pos=(0.0, 5.88, -0.18), rot=(0, 0, math.radians(180)), head=(-0.45, 0, 0), torso=(0.55, 0, 0),
                     arm_l=(2.1, 0.35, 0), arm_r=(2.1, -0.35, 0), leg_l=(0.45, 0, 0), leg_r=(0.45, 0, 0))
 
-          # SHOT 8 (Frames 781-900): Bracing behind intact Obsidian Shield as explosion blasts past in slow-mo!
           key_steve(835, pos=(0.0, 5.88, -0.20), rot=(0, 0, math.radians(180)), head=(-0.48, 0, 0.08), torso=(0.58, 0, 0),
                     arm_l=(2.15, 0.38, 0), arm_r=(2.15, -0.38, 0), leg_l=(0.48, 0, 0), leg_r=(0.48, 0, 0))
           key_steve(898, pos=(0.0, 5.88, -0.10), rot=(0, 0, math.radians(180)), head=(0.12, 0, 0), torso=(0.25, 0, 0),
                     arm_l=(1.4, 0.25, 0), arm_r=(1.4, -0.25, 0), leg_l=(0.22, 0, 0), leg_r=(0.22, 0, 0))
 
-          # SHOT 9 (Frames 901-990): Hero Payoff! Stands triumphantly on top of Obsidian Shield (0, 5.0, 2.0) facing camera (-Y)
           key_steve(901, pos=(0.0, 5.0, 2.0), rot=(0, 0, math.radians(180)), head=(0.08, 0, 0), torso=(-0.05, 0, 0),
                     arm_l=(2.55, 0.22, 0), arm_r=(1.15, -0.25, 0), leg_l=(0.08, 0, 0), leg_r=(-0.08, 0, 0))
           key_steve(940, pos=(0.0, 5.0, 2.0), rot=(0, 0, math.radians(180)), head=(0.14, 0, 0.06), torso=(-0.08, 0, 0),
                     arm_l=(2.85, 0.28, 0), arm_r=(2.35, -0.28, 0), leg_l=(0.08, 0, 0), leg_r=(-0.08, 0, 0))
-          # Comedic BONK reaction at Frame 955!
           key_steve(954, pos=(0.0, 5.0, 2.0), rot=(0, 0, math.radians(180)), head=(0.14, 0, 0), torso=(-0.06, 0, 0),
                     arm_l=(2.85, 0.28, 0), arm_r=(2.35, -0.28, 0), leg_l=(0.08, 0, 0), leg_r=(-0.08, 0, 0))
           key_steve(959, pos=(0.0, 5.0, 1.88), rot=(0, 0, math.radians(180)), head=(-0.38, 0.22, 0), torso=(0.22, 0.08, 0),
@@ -1179,7 +1118,6 @@ jobs:
           key_steve(990, pos=(0.0, 5.0, 2.0), rot=(0, 0, math.radians(180)), head=(0.12, 0, 0), torso=(0.0, 0, 0),
                     arm_l=(2.65, 0.24, 0), arm_r=(1.85, -0.22, 0), leg_l=(0.05, 0, 0), leg_r=(-0.05, 0, 0))
 
-          # Hero Diamond Gem Animation (pops out of ore at Frame 506, floats to Steve, held high in Shot 9)
           hero_diamond.scale = (0.0001, 0.0001, 0.0001)
           hero_diamond.location = (0.0, 6.8, 1.4)
           hero_diamond.keyframe_insert("scale", frame=1)
@@ -1195,7 +1133,6 @@ jobs:
           hero_diamond.rotation_euler = (0.4, 0.3, 4.2)
           hero_diamond.keyframe_insert("location", frame=540)
           hero_diamond.keyframe_insert("rotation_euler", frame=540)
-          # Stay with Steve through Shots 6-8
           hero_diamond.location = (-0.28, 6.32, 1.68)
           hero_diamond.keyframe_insert("location", frame=660)
           hero_diamond.location = (0.35, 5.65, 2.1)
@@ -1203,7 +1140,6 @@ jobs:
           hero_diamond.location = (0.0, 5.88, 1.25)
           hero_diamond.keyframe_insert("location", frame=776)
           hero_diamond.keyframe_insert("location", frame=898)
-          # Held triumphantly high in Steve's raised left hand in Shot 9!
           hero_diamond.location = (0.38, 4.88, 4.18)
           hero_diamond.rotation_euler = (0.3, 0.2, 8.0)
           hero_diamond.keyframe_insert("location", frame=901)
@@ -1213,13 +1149,11 @@ jobs:
           hero_diamond.keyframe_insert("location", frame=990)
           hero_diamond.keyframe_insert("rotation_euler", frame=990)
 
-          # Creeper Stalking, Swelling & White-Hot Flashing Choreography (Shots 3-7; vanishes at 785)
           creeper_root.location = (-2.6, 4.2, 0.0)
           creeper_root.rotation_euler = (0, 0, math.radians(-35))
           creeper_root.keyframe_insert("location", frame=1)
           creeper_root.keyframe_insert("rotation_euler", frame=1)
           creeper_root.keyframe_insert("location", frame=300)
-          # Stalks forward during Shots 4-6
           for f in range(320, 621, 15):
               u = (f - 320) / 300.0
               cx = -2.6 + u * 1.15
@@ -1232,7 +1166,6 @@ jobs:
               for li, leg in enumerate(creeper_legs):
                   leg.rotation_euler = (sw if (li in (0, 3)) else -sw, 0, 0)
                   leg.keyframe_insert("rotation_euler", frame=f)
-          # Swelling rhythmically before detonation (Frames 560..784)
           creeper_root.scale = (1.0, 1.0, 1.0)
           creeper_root.keyframe_insert("scale", frame=1)
           creeper_root.keyframe_insert("scale", frame=555)
@@ -1245,7 +1178,6 @@ jobs:
           creeper_root.keyframe_insert("scale", frame=785)
           set_interp(creeper_root, "CONSTANT", "scale")
 
-          # Animate Creeper & TNT Emissive White Warning Flashes + Fuse Sparks (Frames 560..784)
           def animate_flash_mat(mat, start_f, end_f):
               bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
               em = bsdf.inputs["Emission Strength"]
@@ -1317,7 +1249,6 @@ jobs:
           wnt.links.new(sky.outputs["Color"], bg.inputs["Color"])
           wnt.links.new(bg.outputs["Background"], w_out.inputs["Surface"])
 
-          # Warm Hero Rim Light (tracks behind Steve to carve golden silhouette edge highlights)
           rim_data = bpy.data.lights.new("Hero_Warm_Rim", type="AREA")
           rim_data.energy = 340.0
           rim_data.color = (1.0, 0.72, 0.36)
@@ -1333,7 +1264,6 @@ jobs:
           rim_obj.keyframe_insert("location", frame=180)
           rim_obj.keyframe_insert("rotation_euler", frame=180)
 
-          # Practical Molten Lava Bounce Lights along fissure Y=3
           for lx in (-2.5, 0.0, 2.5):
               ld = bpy.data.lights.new(f"LavaGlow_{lx}", type="POINT")
               ld.energy = 110.0
@@ -1343,7 +1273,6 @@ jobs:
               lo.location = (lx, 3.0, 0.45)
               scene.collection.objects.link(lo)
 
-          # Dynamic Explosion Flash Point Light (peaks at Frame 786, fades through Shot 8)
           ex_ld = bpy.data.lights.new("Explosion_Flash_Light", type="POINT")
           ex_ld.color = (1.0, 0.62, 0.18)
           ex_ld.shadow_soft_size = 1.2
@@ -1370,7 +1299,6 @@ jobs:
               focus_target.location = loc
               focus_target.keyframe_insert("location", frame=frame)
 
-          # Focus points per shot (locked tightly to hero action at f/6.3)
           set_focus(1, (0.0, -3.5, 2.15))
           set_focus(90, (0.0, -3.5, 2.15))
           set_focus(91, (0.0, -1.8, 1.05))
@@ -1429,47 +1357,36 @@ jobs:
               marker.camera = co
               return co
 
-          # Shot 1 (0-3s | 1..90): Low-Angle Wide 24mm looking UP at Steve & golden sky
           cam1 = make_shot_camera(
               1, "LowAngleWide", 1, 90, 24.0,
               lambda u, f: (2.05 - 0.45 * u, -6.3 + 0.65 * u, 0.45 + 0.25 * u),
               lambda u, f: (0.0, -3.5, 2.25 + 0.15 * u),
               step=15,
           )
-
-          # Shot 2 (3-6s | 91..180): Ground-Level Tracking 35mm skimming alongside sprinting boots & lava leap
           cam2 = make_shot_camera(
               2, "GroundTrack", 91, 180, 35.0,
               lambda u, f: (2.35, -1.6 + 6.9 * u, 0.34 + 0.22 * math.sin(u * math.pi)),
               lambda u, f: (0.0, -1.2 + 6.8 * u, 0.95 + 0.65 * math.sin(u * math.pi)),
               step=6,
           )
-
-          # Shot 3 (6-10s | 181..300): Over-the-Shoulder 50mm toward Diamond Ore & lurking TNT/Creeper edge
           cam3 = make_shot_camera(
               3, "OverShoulder", 181, 300, 50.0,
               lambda u, f: (1.05 - 0.18 * u, 4.15 + 0.35 * u, 1.88 - 0.08 * u),
               lambda u, f: (-0.35 * u, 7.1, 1.42),
               step=15,
           )
-
-          # Shot 4 (10-14s | 301..420): Overhead / Bird's-Eye 90deg 28mm revealing trap ring & 0%->100% bridge
           cam4 = make_shot_camera(
               4, "Overhead90", 301, 420, 28.0,
               lambda u, f: (0.0, 5.25 + 0.35 * u, 11.8 - 1.2 * u),
               lambda u, f: (0.0, 5.26 + 0.35 * u, 0.0),
               step=15,
           )
-
-          # Shot 5 (14-18s | 421..540): Macro Close-Up 85mm on Pickaxe smashing Diamond Ore & flying shards
           cam5 = make_shot_camera(
               5, "Macro85", 421, 540, 85.0,
               lambda u, f: (1.85 - 0.18 * u, 5.85 + 0.25 * u, 1.62 + 0.05 * math.sin(f * 0.4)),
               lambda u, f: (0.0, 6.92, 1.48),
               step=10,
           )
-
-          # Shot 6 (18-22s | 541..660): Dutch Angle / Tilt 12deg 35mm on swelling Creeper & igniting TNT
           cam6 = make_shot_camera(
               6, "Dutch12", 541, 660, 35.0,
               lambda u, f: (1.35 - 0.45 * u, 2.95 + 0.55 * u, 1.32 + 0.12 * u),
@@ -1477,8 +1394,6 @@ jobs:
               roll_deg=12.0,
               step=10,
           )
-
-          # Shot 7 (22-26s | 661..780): High-Angle Reaction 50mm looking down at panicked Steve building Obsidian Shield
           cam7 = make_shot_camera(
               7, "HighReaction", 661, 780, 50.0,
               lambda u, f: (2.45 - 0.35 * u, 2.85 + 0.45 * u, 5.35 - 0.45 * u),
@@ -1486,7 +1401,6 @@ jobs:
               step=12,
           )
 
-          # Shot 8 (26-30s | 781..900): Arc / Orbit Slow-Motion 45mm with subtle handheld shake (strictly open canyon side!)
           def cam8_pos(u, f):
               theta = math.radians(-142.0 + 104.0 * u)
               r = 4.25
@@ -1504,8 +1418,6 @@ jobs:
               lambda u, f: (0.0, 5.6, 1.45),
               step=4,
           )
-
-          # Shot 9 (30-33s | 901..990): Eye-Level Hero Payoff 35mm on Steve atop Obsidian Shield + bonus Diamond Crater!
           cam9 = make_shot_camera(
               9, "EyeLevelPayoff", 901, 990, 35.0,
               lambda u, f: (0.35 - 0.25 * u, 1.25 + 0.45 * u, 3.10 + 0.12 * u),
@@ -1516,7 +1428,7 @@ jobs:
           scene.camera = cam1
 
           # =====================================================================
-          # 13. RENDER ENGINE (CYCLES CPU + AgX PUNCHY + BLENDER 5.2.3 COMPOSITOR)
+          # 13. RENDER ENGINE (CYCLES CPU + AgX PUNCHY + CPU COMPOSITOR)
           # =====================================================================
           scene.render.engine = "CYCLES"
           scene.cycles.device = "CPU"
@@ -1542,7 +1454,10 @@ jobs:
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.25
 
-          # Color Management: AgX - Punchy (fallback AgX - High Contrast)
+          # Force CPU compositor so Blender 5.2.3 never attempts EGL/GPU init headless
+          if hasattr(scene.render, "compositor_device"):
+              scene.render.compositor_device = "CPU"
+
           scene.view_settings.view_transform = "AgX"
           try:
               scene.view_settings.look = "AgX - Punchy"
@@ -1557,6 +1472,8 @@ jobs:
           # Blender 5.2.3-safe Compositor Setup (Subtle Glare threshold >= 3.2, mix = -0.85)
           try:
               scene.use_nodes = True
+              if hasattr(scene.render, "compositor_device"):
+                  scene.render.compositor_device = "CPU"
               if hasattr(scene, "compositing_node_group"):
                   comp_ng = bpy.data.node_groups.new("CompTree", "CompositorNodeTree")
                   scene.compositing_node_group = comp_ng
@@ -1591,7 +1508,7 @@ jobs:
                   comp = cnt.nodes.new("CompositorNodeComposite")
                   cnt.links.new(rl.outputs["Image"], glare.inputs["Image"])
                   cnt.links.new(glare.outputs["Image"], comp.inputs["Image"])
-              print("[OK] Compositor Glare configured safely.")
+              print("[OK] CPU Compositor Glare configured safely.")
           except Exception as comp_err:
               print(f"[WARN] Skipping compositor safely: {comp_err}")
               try:
@@ -1599,7 +1516,6 @@ jobs:
               except Exception:
                   pass
 
-          # Pack all procedural PNG textures inside project.blend and save cleanly
           bpy.ops.file.pack_all()
           blend_path = os.path.abspath("project.blend")
           bpy.ops.wm.save_as_mainfile(filepath=blend_path)
@@ -1635,7 +1551,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libglx-mesa0 \
-            libxkbcommon0 libsm6 libice6 libx11-6
+            libegl1 libegl-mesa0 libgles2 libxkbcommon0 libsm6 libice6 libx11-6
 
       - name: Restore Blender 5.2.3 from cache
         id: cache-blender
@@ -1724,7 +1640,7 @@ jobs:
 
           SR = 48000
           FPS = 30.0
-          DUR = 990.0 / FPS  # 33.0 seconds
+          DUR = 990.0 / FPS
           N = int(SR * DUR)
 
           rng = np.random.default_rng(2026)
@@ -1746,7 +1662,6 @@ jobs:
               right[d0:d0 + length] += sig[s0:s0 + length] * g_r
 
           def lowpass(x, alpha=0.12):
-              # Fast vectorized FFT filter for smooth audio shaping
               X = np.fft.rfft(x)
               freqs = np.fft.rfftfreq(len(x), 1.0 / SR)
               cutoff = alpha * SR * 0.5
@@ -1757,18 +1672,15 @@ jobs:
               X = np.fft.rfft(x)
               freqs = np.fft.rfftfreq(len(x), 1.0 / SR)
               H = (freqs >= f_lo) & (freqs <= f_hi)
-              # Smooth rolloff
               w = np.exp(-0.5 * ((freqs - 0.5 * (f_lo + f_hi)) / max(0.35 * (f_hi - f_lo), 40.0)) ** 2)
               return np.fft.irfft(X * (0.2 * H + 0.8 * w), n=len(x))
 
-          # 1. Ambient Bed: Golden-hour canyon breeze + warm molten lava rumble
           t_all = np.arange(N) / SR
           wind = bandpass(rng.standard_normal(N), 180, 620) * (0.045 + 0.02 * np.sin(2 * np.pi * 0.17 * t_all))
           lava_rumble = lowpass(rng.standard_normal(N), 0.008) * 0.14
           add_sfx(wind + lava_rumble, 0.0, pan=-0.15, gain=0.75)
           add_sfx(lowpass(rng.standard_normal(N), 0.007) * 0.12, 0.0, pan=0.15, gain=0.75)
 
-          # Helper SFX synthesizers
           def sfx_footstep(hard=False):
               d = int(0.11 * SR)
               t = np.arange(d) / SR
@@ -1817,16 +1729,13 @@ jobs:
           def sfx_explosion():
               d = int(3.8 * SR)
               t = np.arange(d) / SR
-              # Massive sub-bass pitch-drop boom (95Hz -> 32Hz)
               f_sub = 32.0 + 68.0 * np.exp(-t * 6.5)
               sub = np.sin(2 * np.pi * np.cumsum(f_sub) / SR) * np.exp(-t * 1.35) * 0.95
-              # Broadband detonation blast roar + slow-mo low rumble tail
               blast = lowpass(rng.standard_normal(d), 0.14) * np.exp(-t * 2.1) * 0.90
               crack = bandpass(rng.standard_normal(d), 900, 5200) * np.exp(-t * 14.0) * 0.65
               return np.tanh((sub + blast + crack) * 1.35)
 
           def sfx_oof():
-              # Classic playful retro "oof" descending vowel formant synth (no TTS!)
               d = int(0.32 * SR)
               t = np.arange(d) / SR
               f0 = 215.0 * np.exp(-t * 2.4) + 82.0
@@ -1835,66 +1744,53 @@ jobs:
               env = np.sin(np.pi * np.clip(t / 0.025, 0, 1)) * np.exp(-t * 9.5)
               return bandpass(saw * env, 280, 920) * 1.4
 
-          # SHOT 1 (0.0 - 3.0s): Dramatic golden-hour swell + pickaxe metallic unsheathe
           t1 = np.arange(int(2.8 * SR)) / SR
           swell = np.sin(2 * np.pi * 55 * t1) * np.sin(np.pi * t1 / 2.8) ** 2 * 0.35
           add_sfx(swell, 0.1, pan=0.0, gain=0.8)
           add_sfx(sfx_diamond_chime(740.0), 1.35, pan=0.2, gain=0.45)
 
-          # SHOT 2 (3.0 - 6.0s): Rhythmic sprint footsteps + jump whoosh + solid landing over lava!
           for i, f_step in enumerate([95, 103, 111, 119, 152, 160, 168, 176]):
               add_sfx(sfx_footstep(hard=(i % 2 == 1)), f_step / FPS, pan=(-0.25 if i % 2 == 0 else 0.25), gain=0.68)
-          # Jump whoosh at frame 124
           jw_t = np.arange(int(0.38 * SR)) / SR
           whoosh = bandpass(rng.standard_normal(len(jw_t)), 300, 1600) * np.sin(np.pi * jw_t / 0.38) ** 2
           add_sfx(whoosh, 124 / FPS, pan=0.0, gain=0.55)
           add_sfx(sfx_footstep(hard=True), 149 / FPS, pan=0.0, gain=0.90)
 
-          # SHOT 3 (6.0 - 10.0s): Gravel skid stop + sparkling Diamond Ore glint
           skid = bandpass(rng.standard_normal(int(0.35 * SR)), 500, 2400) * np.exp(-np.linspace(0, 5, int(0.35 * SR)))
           add_sfx(skid, 182 / FPS, pan=0.0, gain=0.55)
           add_sfx(sfx_diamond_chime(988.0), 215 / FPS, pan=0.1, gain=0.50)
           add_sfx(sfx_diamond_chime(1318.5), 255 / FPS, pan=-0.1, gain=0.38)
 
-          # SHOT 4 (10.0 - 14.0s): 0%->100% Cobblestone Bridge block-place POPs + pressure plate click
           add_sfx(sfx_block_pop(480.0), 305 / FPS, pan=0.0, gain=0.55)
           for idx in range(5):
               add_sfx(sfx_block_pop(220.0 + idx * 38.0), (315 + idx * 14) / FPS, pan=-0.2 + idx * 0.1, gain=0.72)
 
-          # SHOT 5 (14.0 - 18.0s): 3 Power Pickaxe strikes + stone shatter + Diamond item pickup bloop!
           for i, f_hit in enumerate([445, 475, 505]):
               add_sfx(sfx_pickaxe_hit(1.0 + i * 0.09), f_hit / FPS, pan=0.08, gain=0.88)
-          # Classic ascending pickup bloop at frame 508
           add_sfx(sfx_diamond_chime(1046.5), 508 / FPS, pan=0.0, gain=0.72)
           add_sfx(sfx_diamond_chime(1568.0), 516 / FPS, pan=0.0, gain=0.68)
 
-          # SHOT 6 (18.0 - 22.0s): Iconic Creeper + TNT Fuse HISS + rising tension heartbeat
           add_sfx(sfx_hiss(7.3), 562 / FPS, pan=-0.30, gain=0.82)
           for f_hb in range(565, 780, 18):
               t_hb = np.arange(int(0.16 * SR)) / SR
               hb = np.sin(2 * np.pi * 62 * np.exp(-t_hb * 8) * t_hb) * np.exp(-t_hb * 18)
               add_sfx(hb, f_hb / FPS, pan=0.0, gain=0.52)
 
-          # SHOT 7 (22.0 - 26.0s): Panic gasp synth + rapid 0%->100% Obsidian Blast Shield heavy POP-THUNKS!
           t_p = np.arange(int(0.24 * SR)) / SR
           panic_synth = np.sin(2 * np.pi * (380 + 420 * (t_p / 0.24)) * t_p) * np.exp(-t_p * 11) * 0.38
           add_sfx(panic_synth, 666 / FPS, pan=0.0, gain=0.75)
           for idx in range(6):
               add_sfx(sfx_block_pop(155.0 + idx * 24.0), (708 + idx * 9) / FPS, pan=-0.35 + idx * 0.14, gain=0.85)
 
-          # SHOT 8 (26.0 - 30.0s): MASSIVE Sub-Bass TNT + Creeper Detonation & Debris Clatters!
           add_sfx(sfx_explosion(), 784 / FPS, pan=0.0, gain=1.05)
           for d_i in range(10):
               add_sfx(sfx_footstep(hard=True), (805 + d_i * 9) / FPS, pan=rng.uniform(-0.7, 0.7), gain=0.45)
 
-          # SHOT 9 (30.0 - 33.0s): Triumphant Victory Chime Arpeggio -> Comic Dirt BONK + Retro "OOF"!
           for n_i, freq in enumerate([523.25, 659.25, 783.99, 1046.50]):
               add_sfx(sfx_diamond_chime(freq), (904 + n_i * 5) / FPS, pan=-0.15 + n_i * 0.1, gain=0.62)
-          # Comedic wooden/dirt BONK + classic OOF at Frame 955!
           add_sfx(sfx_block_pop(190.0), 955 / FPS, pan=0.0, gain=0.95)
           add_sfx(sfx_oof(), 957 / FPS, pan=0.0, gain=0.92)
 
-          # Soft clip & normalize cleanly before FFmpeg EBU R128 loudnorm
           peak = max(np.max(np.abs(left)), np.max(np.abs(right)), 1e-6)
           left = np.tanh((left / peak) * 1.1) * 0.92
           right = np.tanh((right / peak) * 1.1) * 0.92
@@ -1940,4 +1836,4 @@ jobs:
           name: minecraft-cinematic-short-final
           path: final_video.mp4
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 14
