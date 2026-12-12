@@ -1,0 +1,457 @@
+name: Fully Autonomous Blender 5.2.3 Shorts Factory
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      game_universe:
+        description: "Game Universe (AUTO / Minecraft / Roblox)"
+        required: false
+        default: "AUTO"
+        type: string
+      story_concept:
+        description: "Story Concept (AUTO or custom prompt)"
+        required: false
+        default: "AUTO"
+        type: string
+      retry_count:
+        description: "Internal auto-retry counter (leave 0)"
+        required: false
+        default: "0"
+        type: string
+      previous_error:
+        description: "Internal error context from failed run"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    outputs:
+      episode_title: ${{ steps.director.outputs.episode_title }}
+      game_universe: ${{ steps.director.outputs.game_universe }}
+    steps:
+      - name: Checkout Repository (for Episode Memory)
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 5.2.3 Linux x64
+        uses: actions/cache@v4
+        with:
+          path: blender_bin
+          key: blender-5.2.3-linux-x64
+
+      - name: Install Blender 5.2.3 & Dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg python3-pil libxrender1 libxi6 libxxf86vm1 libxfixes3 libxkbcommon0 libsm6 libgl1
+          if [ ! -f "blender_bin/blender" ]; then
+            mkdir -p blender_bin
+            URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            wget -q --tries=3 "$URL1" -O blender.tar.xz || wget -q --tries=3 "$URL2" -O blender.tar.xz
+            tar -xf blender.tar.xz --strip-components=1 -C blender_bin
+            rm -f blender.tar.xz
+          fi
+          ./blender_bin/blender --version
+
+      - name: Autonomous Director, Codegen & Self-Healing QA
+        id: director
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SKETCHFAB_API_TOKEN: ${{ secrets.SKETCHFAB_API_TOKEN }}
+          INPUT_UNIVERSE: ${{ github.event.inputs.game_universe || 'AUTO' }}
+          INPUT_STORY: ${{ github.event.inputs.story_concept || 'AUTO' }}
+          PREVIOUS_ERROR: ${{ github.event.inputs.previous_error || '' }}
+        run: |
+          cat << 'EOF' > autonomous_director.py
+          import os
+          import re
+          import json
+          import subprocess
+          import urllib.request
+          import urllib.error
+          from PIL import Image, ImageStat
+
+          API_KEY = os.environ["GEMINI_API_KEY"]
+          MODELS = ["gemini-2.5-pro", "gemini-2.5-flash"]
+          INPUT_UNIVERSE = os.environ.get("INPUT_UNIVERSE", "AUTO")
+          INPUT_STORY = os.environ.get("INPUT_STORY", "AUTO")
+          PREVIOUS_ERROR = os.environ.get("PREVIOUS_ERROR", "").strip()
+
+          history = []
+          if os.path.exists("episode_history.json"):
+              try:
+                  with open("episode_history.json", "r", encoding="utf-8") as f:
+                      history = json.load(f)
+              except Exception:
+                  history = []
+
+          recent_titles = [h.get("title", "") for h in history[-25:]]
+          history_block = "\n".join(f"- {t}" for t in recent_titles) if recent_titles else "None yet."
+          retry_note = f"\nCRITICAL: The previous cloud run failed with this error, so avoid repeating it:\n{PREVIOUS_ERROR[:2500]}\n" if PREVIOUS_ERROR else ""
+
+          PRODUCTION_SPEC = f"""
+          Act as a 3D Cinematographer, Senior Blender Python Technical Artist, and Viral Shorts Editor specializing in film-grade Roblox & Minecraft 3D animations.
+          Target Blender Version: 5.2.3 (headless Linux).
+          GAME UNIVERSE: {INPUT_UNIVERSE} (if AUTO, alternate between Minecraft and Roblox).
+          STORY CONCEPT: {INPUT_STORY} (if AUTO, invent a fresh, high-retention viral comedy/action concept NOT in the previous episodes list below).
+
+          PREVIOUS EPISODES (DO NOT REPEAT):
+          {history_block}
+          {retry_note}
+
+          MANDATORY TECHNICAL & VISUAL RULES:
+          1. VIDEO SPECS:
+             - Resolution: 1080x1920 (Vertical 9:16), 30 FPS, total frames between 900 and 1050 (30-35 seconds).
+             - Structured into 8-10 fast-paced cinematic shots (3-4 seconds per shot).
+
+          2. RULE 1 — DETAIL BEYOND THE ORIGINAL GAME:
+             - Minecraft: Exact 1.0 unit = 1 block (16x16 pixels) voxel grid. Characters (Steve, Alex, Noob, Villager, Creeper, Zombie) must use true pixel proportions with shoulder/hip/neck joint pivots, PLUS separate extruded 3D geometry layers (+0.025 units) for hair, hats, jackets, belts, and shoes.
+             - Roblox: Exact 1 stud = 0.28m scale, authentic R6/R15 proportions (attempt Sketchfab R15 UID 6aa07345de934da4bd5d03358621621e via os.environ.get('SKETCHFAB_API_TOKEN') with full try/except fallback to a clean procedural R6/R15 rig), plus separate 3D accessories, raised surface studs, and expressive face decals.
+             - Micro-Bevels & Surface Relief: Apply micro-bevels (width=0.01, segments=2) to hero blocks/parts. Generate crisp PNG textures via Python (numpy/zlib), set image_node.interpolation = 'Closest' for base albedo, and wire into a Bump node (Strength 0.12-0.20).
+             - Living World & Motion: Swaying foliage/grass, voxel trees, caves, ores, emissive lava/neon, or Obby stages, with energetic sprint cycles, jump anticipation arcs, mining swings, shattered voxel debris, or 0%->100% block assembly.
+
+          3. RULE 2 — REALISTIC LIGHTING & DEEP SATURATED COLORS:
+             - Physical Sky: ShaderNodeTexSky (sky_type='NISHITA' inside try/except fallback 'MULTIPLE_SCATTERING'), sun_elevation=math.radians(24), ozone_density=2.8, air_density=1.2, Background Strength=0.65.
+             - PBR Albedo Calibration: Keep linear Base Color values within 0.04 to 0.78 (avoid pure 1.0 white). Add Ambient Occlusion in crevices and a warm Rim Light behind the hero character.
+             - Render Engine: CYCLES (CPU), 24-32 samples, use_denoising=True (OPENIMAGEDENOISE), max_bounces=4 (diffuse_bounces=2, glossy_bounces=2), view_settings.view_transform='AgX', look='AgX - Punchy' (try/except fallback 'AgX - High Contrast'), exposure=0.0, use_motion_blur=True, motion_blur_shutter=0.25.
+
+          4. RULE 3 — MULTI-ANGLE CINEMATOGRAPHY (8-10 DISTINCT SHOTS):
+             - Use instantaneous hard cuts (CONSTANT interpolation on camera location/rotation/lens keyframes) across 8-10 shots:
+               Shot 1 (0-3s Low-Angle Wide 24mm), Shot 2 (3-6s Ground-Level Tracking 35mm), Shot 3 (6-10s Over-the-Shoulder 50mm), Shot 4 (10-14s Overhead Bird's-Eye 90deg 28mm), Shot 5 (14-18s Macro Close-Up 85mm), Shot 6 (18-22s Dutch Angle Tilt 12deg 35mm), Shot 7 (22-26s High-Angle Reaction 50mm), Shot 8 (26-30s Arc/Orbit Slow-Motion 45mm with subtle camera shake), Shot 9 (30-35s Eye-Level Hero Payoff 35mm).
+             - Keep camera strictly in open air sightlines (never inside blocks or underground ceilings), focus locked to 'Hero_Focus_Target' with dof.use_dof=True and aperture_fstop=6.3.
+
+          5. RULE 4 — BLENDER 5.2.3 RELIABILITY & OUTPUTS:
+             - Wrap Compositor setup in a Blender 5.2.3-safe try/except block (subtle Glare threshold >= 3.2, mix = -0.85).
+             - Save blend file via: bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath("project.blend"))
+             - Write 'shot_manifest.json' containing:
+               {{"episode_title": "...", "game_universe": "Minecraft or Roblox", "total_frames": 960, "fps": 30, "shots": [{{"shot": 1, "start_frame": 1, "end_frame": 90, "events": ["footstep", "jump"]}}]}}
+          """
+
+          def call_gemini(prompt_text):
+              last_err = None
+              for model in MODELS:
+                  url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
+                  payload = {
+                      "contents": [{"parts": [{"text": prompt_text}]}],
+                      "generationConfig": {"temperature": 0.5, "maxOutputTokens": 65536}
+                  }
+                  req = urllib.request.Request(
+                      url,
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json"}
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=180) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      raw = data["candidates"][0]["content"]["parts"][0]["text"]
+                      m = re.search(r"```python\s*(.*?)```", raw, re.DOTALL)
+                      if m:
+                          return m.group(1).strip()
+                      m2 = re.search(r"```\s*(.*?)```", raw, re.DOTALL)
+                      if m2:
+                          return m2.group(1).strip()
+                      return raw.strip()
+                  except Exception as e:
+                      last_err = e
+                      print(f"Model {model} request failed: {e}, trying fallback...")
+              raise RuntimeError(f"All Gemini models failed: {last_err}")
+
+          def check_image_exposure(img_path):
+              im = Image.open(img_path).convert("L")
+              mean_luma = ImageStat.Stat(im).mean[0]
+              print(f"Visual QA {img_path}: mean brightness = {mean_luma:.1f}/255")
+              if mean_luma < 8.0:
+                  return f"Rendered frame {img_path} is nearly pitch black (brightness {mean_luma:.1f}/255). The camera may be inside a solid block/wall or sky lighting failed."
+              if mean_luma > 242.0:
+                  return f"Rendered frame {img_path} is completely blown-out white (brightness {mean_luma:.1f}/255). Reduce sky/light strength."
+              return None
+
+          # --- STEP 1: Build & Self-Heal scene.py with Visual QA ---
+          scene_code = call_gemini(
+              PRODUCTION_SPEC + "\nOutput ONLY complete, runnable Python code for `scene.py`."
+          )
+
+          for attempt in range(1, 7):
+              with open("scene.py", "w", encoding="utf-8") as f:
+                  f.write(scene_code)
+              print(f"\n[SCENE ATTEMPT {attempt}/6] Building project.blend...")
+              build_proc = subprocess.run(
+                  ["./blender_bin/blender", "-b", "--python-exit-code", "1", "--python", "scene.py"],
+                  capture_output=True, text=True
+              )
+              if build_proc.returncode == 0 and os.path.exists("project.blend"):
+                  print(f"[SCENE ATTEMPT {attempt}/6] Running multi-frame Cycles & Visual QA test...")
+                  qa_expr = (
+                      "import bpy; s=bpy.context.scene; "
+                      "s.cycles.samples=4; s.render.resolution_percentage=25; "
+                      "s.render.image_settings.file_format='PNG'; "
+                      "for idx, f in enumerate([1, max(1, s.frame_end//2), max(1, s.frame_end-5)]): "
+                      "    s.frame_set(f); s.render.filepath=f'/tmp/qa_{idx}.png'; bpy.ops.render.render(write_still=True)"
+                  )
+                  qa_proc = subprocess.run(
+                      ["./blender_bin/blender", "-b", "project.blend", "--python-exit-code", "1", "--python-expr", qa_expr],
+                      capture_output=True, text=True
+                  )
+                  if qa_proc.returncode == 0:
+                      visual_issue = None
+                      for idx in range(3):
+                          p = f"/tmp/qa_{idx}.png"
+                          if os.path.exists(p):
+                              visual_issue = check_image_exposure(p)
+                              if visual_issue:
+                                  break
+                      if not visual_issue:
+                          print("[SUCCESS] scene.py passed build, Cycles render, and Visual QA!")
+                          break
+                      err_log = visual_issue
+                  else:
+                      err_log = (qa_proc.stderr + "\n" + qa_proc.stdout)[-4000:]
+              else:
+                  err_log = (build_proc.stderr + "\n" + build_proc.stdout)[-4000:]
+
+              print(f"[SCENE ATTEMPT {attempt}/6] Issue detected: {err_log[:300]}...")
+              if attempt == 6:
+                  raise RuntimeError(f"scene.py failed after 6 auto-heal attempts.\nLast error:\n{err_log}")
+
+              fix_prompt = f"""Your Blender 5.2.3 script `scene.py` failed validation or Visual QA.
+          DIAGNOSTIC / ERROR:
+          {err_log}
+
+          CURRENT `scene.py`:
+          ```python
+          {scene_code}
+          ```
+
+          Fix the root cause completely while keeping all 8-10 camera angles, micro-bevels, Nishita sky, AgX, and saving `project.blend` + `shot_manifest.json`.
+          Output ONLY complete corrected Python code."""
+              scene_code = call_gemini(fix_prompt)
+
+          # --- STEP 2: Generate & Self-Heal sfx.py ---
+          manifest = {}
+          if os.path.exists("shot_manifest.json"):
+              try:
+                  with open("shot_manifest.json", "r", encoding="utf-8") as f:
+                      manifest = json.load(f)
+              except Exception:
+                  manifest = {}
+
+          sfx_prompt = f"""Write a standalone Python script `sfx.py` (using `wave`, `struct`, `math`, `random`, `json`) that synthesizes layered game-style procedural SFX (NO TTS) synchronized to the timeline and writes `raw_audio.wav` (44100 Hz, 16-bit stereo PCM).
+          Include: rhythmic footsteps, block place pop, pickaxe mining hits, Creeper/TNT hiss, sub-bass explosion, comedic synth 'oof'/bonk, and victory chime.
+          Manifest JSON:
+          {json.dumps(manifest)}
+          Output ONLY complete runnable Python code."""
+          sfx_code = call_gemini(sfx_prompt)
+
+          for attempt in range(1, 4):
+              with open("sfx.py", "w", encoding="utf-8") as f:
+                  f.write(sfx_code)
+              sfx_proc = subprocess.run(["python3", "sfx.py"], capture_output=True, text=True)
+              if sfx_proc.returncode == 0 and os.path.exists("raw_audio.wav") and os.path.getsize("raw_audio.wav") > 10000:
+                  print("[SUCCESS] raw_audio.wav generated!")
+                  break
+              err_log = (sfx_proc.stderr + "\n" + sfx_proc.stdout)[-3000:]
+              if attempt == 3:
+                  raise RuntimeError(f"sfx.py failed after 3 attempts:\n{err_log}")
+              sfx_code = call_gemini(f"Fix this `sfx.py` error:\n{err_log}\n```python\n{sfx_code}\n```\nOutput ONLY corrected Python code.")
+
+          title = manifest.get("episode_title") or f"Auto Short {len(history) + 1}"
+          universe = manifest.get("game_universe") or INPUT_UNIVERSE
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"episode_title={title}\n")
+              out.write(f"game_universe={universe}\n")
+          EOF
+          python3 autonomous_director.py
+
+      - name: Upload Prepared Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-assets
+          if-no-files-found: error
+          path: |
+            project.blend
+            raw_audio.wav
+            scene.py
+            sfx.py
+            shot_manifest.json
+
+  render:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    steps:
+      - name: Restore Blender 5.2.3 Cache
+        uses: actions/cache@v4
+        with:
+          path: blender_bin
+          key: blender-5.2.3-linux-x64
+
+      - name: Ensure Blender 5.2.3 & Runtime Libs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxrender1 libxi6 libxxf86vm1 libxfixes3 libxkbcommon0 libsm6 libgl1
+          if [ ! -f "blender_bin/blender" ]; then
+            mkdir -p blender_bin
+            URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            wget -q --tries=3 "$URL1" -O blender.tar.xz || wget -q --tries=3 "$URL2" -O blender.tar.xz
+            tar -xf blender.tar.xz --strip-components=1 -C blender_bin
+            rm -f blender.tar.xz
+          fi
+
+      - name: Download Prepared Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-assets
+
+      - name: Render Frame Slice (Batch ${{ matrix.batch }}/24)
+        run: |
+          mkdir -p frames
+          ./blender_bin/blender -b "$(pwd)/project.blend" --python-exit-code 1 --python-expr "
+          import bpy, math, os
+          scene = bpy.context.scene
+          total = scene.frame_end
+          batch = int('${{ matrix.batch }}')
+          num_batches = 25
+          chunk = math.ceil(total / num_batches)
+          start_f = 1 + batch * chunk
+          end_f = min(total, (batch + 1) * chunk)
+          scene.frame_start = start_f
+          scene.frame_end = end_f
+          scene.render.filepath = os.path.abspath('frames/frame_')
+          scene.render.image_settings.file_format = 'PNG'
+          scene.render.use_file_extension = True
+          bpy.ops.render.render(animation=True)
+          "
+
+      - name: Upload Rendered Frame Batch
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-batch-${{ matrix.batch }}
+          if-no-files-found: error
+          path: frames/*.png
+
+  assemble_and_deliver:
+    needs: [prepare, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Download Prepared Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-assets
+
+      - name: Download All Rendered Frames
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-batch-*
+          path: frames
+          merge-multiple: true
+
+      - name: Master Audio & Encode Final MP4
+        run: |
+          echo "Total frames rendered: $(ls -1 frames/frame_*.png | wc -l)"
+          ffmpeg -y -framerate 30 -i frames/frame_%04d.png -i raw_audio.wav \
+            -af "loudnorm=I=-14:TP=-1.5:LRA=11" \
+            -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium \
+            -c:a aac -b:a 192k -shortest final_video.mp4
+          ls -lh final_video.mp4
+
+      - name: Update Episode History in Repo
+        env:
+          EP_TITLE: ${{ needs.prepare.outputs.episode_title }}
+          EP_UNIVERSE: ${{ needs.prepare.outputs.game_universe }}
+        run: |
+          python3 -c '
+          import json, os, datetime
+          path = "episode_history.json"
+          data = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else []
+          data.append({
+              "date": datetime.datetime.utcnow().isoformat() + "Z",
+              "universe": os.environ["EP_UNIVERSE"],
+              "title": os.environ["EP_TITLE"]
+          })
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data[-100:], f, indent=2, ensure_ascii=False)
+          '
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add episode_history.json
+          git commit -m "chore: record episode ${{ needs.prepare.outputs.episode_title }} [skip ci]" || true
+          git push || true
+
+      - name: Publish Permanent Video to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EP_TITLE: ${{ needs.prepare.outputs.episode_title }}
+          EP_UNIVERSE: ${{ needs.prepare.outputs.game_universe }}
+        run: |
+          TAG="ep-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" final_video.mp4 scene.py sfx.py \
+            --title "[$EP_UNIVERSE] $EP_TITLE" \
+            --notes "Automatically generated & rendered via Blender 5.2.3 pipeline."
+
+      - name: Send Video to Telegram (Optional)
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EP_TITLE: ${{ needs.prepare.outputs.episode_title }}
+          EP_UNIVERSE: ${{ needs.prepare.outputs.game_universe }}
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo" \
+            -F "chat_id=${TELEGRAM_CHAT_ID}" \
+            -F "video=@final_video.mp4" \
+            -F "caption=[${EP_UNIVERSE}] ${EP_TITLE}"
+
+      - name: Upload Backup Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-viral-short
+          if-no-files-found: error
+          path: |
+            final_video.mp4
+            scene.py
+            sfx.py
+
+  auto_retry_on_failure:
+    needs: [prepare, render, assemble_and_deliver]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Extract Error & Trigger Self-Healing Retry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          RETRY_COUNT: ${{ github.event.inputs.retry_count || '0' }}
+        run: |
+          NEXT_RETRY=$((RETRY_COUNT + 1))
+          if [ "$NEXT_RETRY" -gt 2 ]; then
+            echo "Max cloud auto-retries (2) reached. Stopping to prevent infinite loop."
+            exit 1
+          fi
+          ERR_SNIPPET=$(gh run view "$RUN_ID" --repo "$REPO" --log-failed | tail -n 45 | tr '\n' ' ' | cut -c 1-1500)
+          echo "Triggering autonomous retry #$NEXT_RETRY with error context..."
+          gh workflow run auto_shorts.yml \
+            --repo "$REPO" \
+            -f game_universe="AUTO" \
+            -f story_concept="AUTO" \
+            -f retry_count="$NEXT_RETRY" \
+            -f previous_error="$ERR_SNIPPET"
