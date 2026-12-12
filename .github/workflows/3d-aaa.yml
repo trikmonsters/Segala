@@ -20,10 +20,11 @@ env:
 jobs:
   prepare:
     name: Prepare Blender 5.2.3 & Build Scene
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Install headless Linux libraries for Blender
         run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libglx-mesa0 \
@@ -1454,7 +1455,6 @@ jobs:
           scene.render.use_motion_blur = True
           scene.render.motion_blur_shutter = 0.25
 
-          # Force CPU compositor so Blender 5.2.3 never attempts EGL/GPU init headless
           if hasattr(scene.render, "compositor_device"):
               scene.render.compositor_device = "CPU"
 
@@ -1469,7 +1469,6 @@ jobs:
           scene.view_settings.exposure = 0.0
           scene.view_settings.gamma = 1.0
 
-          # Blender 5.2.3-safe Compositor Setup (Subtle Glare threshold >= 3.2, mix = -0.85)
           try:
               scene.use_nodes = True
               if hasattr(scene.render, "compositor_device"):
@@ -1540,7 +1539,7 @@ jobs:
   render:
     name: Render Batch ${{ matrix.batch }}
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -1548,6 +1547,7 @@ jobs:
     steps:
       - name: Install headless Linux libraries for Blender
         run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libglx-mesa0 \
@@ -1609,10 +1609,11 @@ jobs:
   assemble:
     name: Synthesize Game SFX & Master Final Short
     needs: render
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Install FFmpeg & Python numpy
         run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg python3 python3-numpy
 
