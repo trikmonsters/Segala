@@ -2,6 +2,7 @@ name: Fully Autonomous Blender 5.2.3 Shorts Factory
 
 on:
   schedule:
+    # Jalan otomatis setiap hari pukul 02:00 WIB (19:00 UTC)
     - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
@@ -33,7 +34,7 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 130
+    timeout-minutes: 330
     outputs:
       episode_title: ${{ steps.director.outputs.episode_title }}
       game_universe: ${{ steps.director.outputs.game_universe }}
@@ -52,8 +53,8 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg python3-pil libxrender1 libxi6 libxxf86vm1 libxfixes3 libxkbcommon0 libsm6 libgl1
           if [ ! -f "blender_bin/blender" ]; then
             mkdir -p blender_bin
-            URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-            URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            URL1="[https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz](https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz)"
+            URL2="[https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz](https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz)"
             wget -q --tries=3 "$URL1" -O blender.tar.xz || wget -q --tries=3 "$URL2" -O blender.tar.xz
             tar -xf blender.tar.xz --strip-components=1 -C blender_bin
             rm -f blender.tar.xz
@@ -69,9 +70,29 @@ jobs:
           INPUT_STORY: ${{ github.event.inputs.story_concept || 'AUTO' }}
           PREVIOUS_ERROR: ${{ github.event.inputs.previous_error || '' }}
         run: |
+          cat << 'QAEOF' > qa_render.py
+          import bpy
+
+          scene = bpy.context.scene
+          scene.cycles.samples = 4
+          scene.render.resolution_percentage = 25
+          scene.render.image_settings.file_format = 'PNG'
+
+          test_frames = [
+              1,
+              max(1, scene.frame_end // 2),
+              max(1, scene.frame_end - 5)
+          ]
+          for idx, frame_num in enumerate(test_frames):
+              scene.frame_set(frame_num)
+              scene.render.filepath = f"/tmp/qa_{idx}.png"
+              bpy.ops.render.render(write_still=True)
+          QAEOF
+
           cat << 'EOF' > autonomous_director.py
           import os
           import re
+          import time
           import json
           import subprocess
           import urllib.request
@@ -79,7 +100,7 @@ jobs:
           from PIL import Image, ImageStat
 
           API_KEY = os.environ["GEMINI_API_KEY"]
-          MODELS = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+          MODELS = ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"]
           INPUT_UNIVERSE = os.environ.get("INPUT_UNIVERSE", "AUTO")
           INPUT_STORY = os.environ.get("INPUT_STORY", "AUTO")
           PREVIOUS_ERROR = os.environ.get("PREVIOUS_ERROR", "").strip()
@@ -98,13 +119,19 @@ jobs:
 
           PRODUCTION_SPEC = f"""
           Act as a 3D Cinematographer, Senior Blender Python Technical Artist, and Viral Shorts Editor specializing in film-grade Roblox & Minecraft 3D animations.
-          Target Blender Version: 5.2.3 (headless Linux).
+          Target Blender Version: 5.2.3 LTS (headless Linux).
           GAME UNIVERSE: {INPUT_UNIVERSE} (if AUTO, alternate between Minecraft and Roblox).
           STORY CONCEPT: {INPUT_STORY} (if AUTO, invent a fresh, high-retention viral comedy/action concept NOT in the previous episodes list below).
 
           PREVIOUS EPISODES (DO NOT REPEAT):
           {history_block}
           {retry_note}
+
+          CRITICAL BLENDER 5.2.3 API COMPATIBILITY RULES:
+          - In Blender 5.2.3, `scene.use_nodes` was replaced by `scene.compositing_node_group`. Wrap ALL Compositor setup inside `try: ... except Exception as e: print("Compositor skipped:", e)` so it can never crash the script.
+          - When creating materials/world nodes, check `if hasattr(mat, "use_nodes"): mat.use_nodes = True` safely.
+          - For `ShaderNodeTexSky`, set `sky_type` inside `try/except` (`'NISHITA'` with fallback `'MULTIPLE_SCATTERING'` or `'SINGLE_SCATTERING'`), and check `hasattr(sky, 'sun_elevation')` before assigning properties.
+          - On `ShaderNodeBsdfPrincipled`, use standard Blender 5.x input names (`'Base Color'`, `'Roughness'`, `'Metallic'`, `'Emission Color'`, `'Emission Strength'`). Always check `if name in bsdf.inputs:` before setting values.
 
           MANDATORY TECHNICAL & VISUAL RULES:
           1. VIDEO SPECS:
@@ -118,7 +145,7 @@ jobs:
              - Living World & Motion: Swaying foliage/grass, voxel trees, caves, ores, emissive lava/neon, or Obby stages, with energetic sprint cycles, jump anticipation arcs, mining swings, shattered voxel debris, or 0%->100% block assembly.
 
           3. RULE 2 — REALISTIC LIGHTING & DEEP SATURATED COLORS:
-             - Physical Sky: ShaderNodeTexSky (sky_type='NISHITA' inside try/except fallback 'MULTIPLE_SCATTERING'), sun_elevation=math.radians(24), ozone_density=2.8, air_density=1.2, Background Strength=0.65.
+             - Physical Sky: ShaderNodeTexSky + Background Strength=0.65.
              - PBR Albedo Calibration: Keep linear Base Color values within 0.04 to 0.78 (avoid pure 1.0 white). Add Ambient Occlusion in crevices and a warm Rim Light behind the hero character.
              - Render Engine: CYCLES (CPU), 24-32 samples, use_denoising=True (OPENIMAGEDENOISE), max_bounces=4 (diffuse_bounces=2, glossy_bounces=2), view_settings.view_transform='AgX', look='AgX - Punchy' (try/except fallback 'AgX - High Contrast'), exposure=0.0, use_motion_blur=True, motion_blur_shutter=0.25.
 
@@ -127,40 +154,55 @@ jobs:
                Shot 1 (0-3s Low-Angle Wide 24mm), Shot 2 (3-6s Ground-Level Tracking 35mm), Shot 3 (6-10s Over-the-Shoulder 50mm), Shot 4 (10-14s Overhead Bird's-Eye 90deg 28mm), Shot 5 (14-18s Macro Close-Up 85mm), Shot 6 (18-22s Dutch Angle Tilt 12deg 35mm), Shot 7 (22-26s High-Angle Reaction 50mm), Shot 8 (26-30s Arc/Orbit Slow-Motion 45mm with subtle camera shake), Shot 9 (30-35s Eye-Level Hero Payoff 35mm).
              - Keep camera strictly in open air sightlines (never inside blocks or underground ceilings), focus locked to 'Hero_Focus_Target' with dof.use_dof=True and aperture_fstop=6.3.
 
-          5. RULE 4 — BLENDER 5.2.3 RELIABILITY & OUTPUTS:
-             - Wrap Compositor setup in a Blender 5.2.3-safe try/except block (subtle Glare threshold >= 3.2, mix = -0.85).
+          5. RULE 4 — OUTPUTS:
              - Save blend file via: bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath("project.blend"))
              - Write 'shot_manifest.json' containing:
                {{"episode_title": "...", "game_universe": "Minecraft or Roblox", "total_frames": 960, "fps": 30, "shots": [{{"shot": 1, "start_frame": 1, "end_frame": 90, "events": ["footstep", "jump"]}}]}}
           """
 
+          def clean_python_code(raw_text):
+              text = raw_text.strip()
+              # Extract fenced block if both opening and closing fences exist
+              m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.DOTALL | re.IGNORECASE)
+              if m:
+                  text = m.group(1).strip()
+              else:
+                  # Strip unclosed leading/trailing markdown fences
+                  text = re.sub(r"^```(?:python)?\s*\n?", "", text, flags=re.IGNORECASE)
+                  text = re.sub(r"\n?```\s*$", "", text)
+              return text.strip()
+
           def call_gemini(prompt_text):
               last_err = None
               for model in MODELS:
-                  url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
+                  url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={API_KEY}"
                   payload = {
                       "contents": [{"parts": [{"text": prompt_text}]}],
-                      "generationConfig": {"temperature": 0.5, "maxOutputTokens": 65536}
+                      "generationConfig": {"temperature": 0.45, "maxOutputTokens": 65536}
                   }
-                  req = urllib.request.Request(
-                      url,
-                      data=json.dumps(payload).encode("utf-8"),
-                      headers={"Content-Type": "application/json"}
-                  )
-                  try:
-                      with urllib.request.urlopen(req, timeout=180) as resp:
-                          data = json.loads(resp.read().decode("utf-8"))
-                      raw = data["candidates"][0]["content"]["parts"][0]["text"]
-                      m = re.search(r"```python\s*(.*?)```", raw, re.DOTALL)
-                      if m:
-                          return m.group(1).strip()
-                      m2 = re.search(r"```\s*(.*?)```", raw, re.DOTALL)
-                      if m2:
-                          return m2.group(1).strip()
-                      return raw.strip()
-                  except Exception as e:
-                      last_err = e
-                      print(f"Model {model} request failed: {e}, trying fallback...")
+                  for try_num in range(2):
+                      req = urllib.request.Request(
+                          url,
+                          data=json.dumps(payload).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}
+                      )
+                      try:
+                          with urllib.request.urlopen(req, timeout=180) as resp:
+                              data = json.loads(resp.read().decode("utf-8"))
+                          raw = data["candidates"][0]["content"]["parts"][0]["text"]
+                          return clean_python_code(raw)
+                      except urllib.error.HTTPError as e:
+                          last_err = e
+                          print(f"Model {model} HTTP {e.code}, backing off...")
+                          if e.code in (429, 503):
+                              time.sleep(15 * (try_num + 1))
+                              continue
+                          break
+                      except Exception as e:
+                          last_err = e
+                          print(f"Model {model} error: {e}, trying fallback...")
+                          time.sleep(5)
+                          break
               raise RuntimeError(f"All Gemini models failed: {last_err}")
 
           def check_image_exposure(img_path):
@@ -168,12 +210,12 @@ jobs:
               mean_luma = ImageStat.Stat(im).mean[0]
               print(f"Visual QA {img_path}: mean brightness = {mean_luma:.1f}/255")
               if mean_luma < 8.0:
-                  return f"Rendered frame {img_path} is nearly pitch black (brightness {mean_luma:.1f}/255). The camera may be inside a solid block/wall or sky lighting failed."
+                  return f"Rendered frame {img_path} is nearly pitch black (brightness {mean_luma:.1f}/255). Camera may be inside a solid block or sky lighting failed."
               if mean_luma > 242.0:
-                  return f"Rendered frame {img_path} is completely blown-out white (brightness {mean_luma:.1f}/255). Reduce sky/light strength."
+                  return f"Rendered frame {img_path} is blown-out white (brightness {mean_luma:.1f}/255). Reduce sky/light strength."
               return None
 
-          # --- STEP 1: Build & Self-Heal scene.py with Visual QA ---
+          # --- STEP 1: Build & Self-Heal scene.py with Syntax & Visual QA ---
           scene_code = call_gemini(
               PRODUCTION_SPEC + "\nOutput ONLY complete, runnable Python code for `scene.py`."
           )
@@ -181,22 +223,30 @@ jobs:
           for attempt in range(1, 7):
               with open("scene.py", "w", encoding="utf-8") as f:
                   f.write(scene_code)
+
+              # Fast local syntax check before invoking Blender
+              try:
+                  compile(scene_code, "scene.py", "exec")
+              except SyntaxError as syn_err:
+                  err_log = f"Python SyntaxError in generated scene.py at line {syn_err.lineno}: {syn_err.msg} ({syn_err.text})"
+                  print(f"[SCENE ATTEMPT {attempt}/6] {err_log}")
+                  if attempt == 6:
+                      raise RuntimeError(err_log)
+                  scene_code = call_gemini(
+                      f"Your previous `scene.py` had a SyntaxError (possibly truncated):\n{err_log}\n\n"
+                      f"Provide a clean, complete, syntactically valid `scene.py` without truncation. Output ONLY Python code."
+                  )
+                  continue
+
               print(f"\n[SCENE ATTEMPT {attempt}/6] Building project.blend...")
               build_proc = subprocess.run(
                   ["./blender_bin/blender", "-b", "--python-exit-code", "1", "--python", "scene.py"],
                   capture_output=True, text=True
               )
               if build_proc.returncode == 0 and os.path.exists("project.blend"):
-                  print(f"[SCENE ATTEMPT {attempt}/6] Running multi-frame Cycles & Visual QA test...")
-                  qa_expr = (
-                      "import bpy; s=bpy.context.scene; "
-                      "s.cycles.samples=4; s.render.resolution_percentage=25; "
-                      "s.render.image_settings.file_format='PNG'; "
-                      "for idx, f in enumerate([1, max(1, s.frame_end//2), max(1, s.frame_end-5)]): "
-                      "    s.frame_set(f); s.render.filepath=f'/tmp/qa_{idx}.png'; bpy.ops.render.render(write_still=True)"
-                  )
+                  print(f"[SCENE ATTEMPT {attempt}/6] project.blend built! Running Cycles & Visual QA test...")
                   qa_proc = subprocess.run(
-                      ["./blender_bin/blender", "-b", "project.blend", "--python-exit-code", "1", "--python-expr", qa_expr],
+                      ["./blender_bin/blender", "-b", "project.blend", "--python-exit-code", "1", "--python", "qa_render.py"],
                       capture_output=True, text=True
                   )
                   if qa_proc.returncode == 0:
@@ -216,11 +266,11 @@ jobs:
               else:
                   err_log = (build_proc.stderr + "\n" + build_proc.stdout)[-4000:]
 
-              print(f"[SCENE ATTEMPT {attempt}/6] Issue detected: {err_log[:300]}...")
+              print(f"[SCENE ATTEMPT {attempt}/6] Issue detected:\n{err_log[-600:]}")
               if attempt == 6:
                   raise RuntimeError(f"scene.py failed after 6 auto-heal attempts.\nLast error:\n{err_log}")
 
-              fix_prompt = f"""Your Blender 5.2.3 script `scene.py` failed validation or Visual QA.
+              fix_prompt = f"""Your Blender 5.2.3 Python script `scene.py` failed validation or Visual QA.
           DIAGNOSTIC / ERROR:
           {err_log}
 
@@ -229,7 +279,7 @@ jobs:
           {scene_code}
           ```
 
-          Fix the root cause completely while keeping all 8-10 camera angles, micro-bevels, Nishita sky, AgX, and saving `project.blend` + `shot_manifest.json`.
+          Fix the root cause completely for Blender 5.2.3 while keeping all 8-10 camera angles, micro-bevels, Nishita sky, AgX, and saving `project.blend` + `shot_manifest.json`.
           Output ONLY complete corrected Python code."""
               scene_code = call_gemini(fix_prompt)
 
@@ -301,8 +351,8 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq libxrender1 libxi6 libxxf86vm1 libxfixes3 libxkbcommon0 libsm6 libgl1
           if [ ! -f "blender_bin/blender" ]; then
             mkdir -p blender_bin
-            URL1="https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
-            URL2="https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz"
+            URL1="[https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz](https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz)"
+            URL2="[https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz](https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz)"
             wget -q --tries=3 "$URL1" -O blender.tar.xz || wget -q --tries=3 "$URL2" -O blender.tar.xz
             tar -xf blender.tar.xz --strip-components=1 -C blender_bin
             rm -f blender.tar.xz
@@ -314,24 +364,31 @@ jobs:
           name: prepared-assets
 
       - name: Render Frame Slice (Batch ${{ matrix.batch }}/24)
+        env:
+          BATCH_IDX: ${{ matrix.batch }}
         run: |
           mkdir -p frames
-          ./blender_bin/blender -b "$(pwd)/project.blend" --python-exit-code 1 --python-expr "
-          import bpy, math, os
+          cat << 'SLICEEOF' > slice_render.py
+          import bpy
+          import math
+          import os
+
           scene = bpy.context.scene
           total = scene.frame_end
-          batch = int('${{ matrix.batch }}')
+          batch = int(os.environ["BATCH_IDX"])
           num_batches = 25
           chunk = math.ceil(total / num_batches)
           start_f = 1 + batch * chunk
           end_f = min(total, (batch + 1) * chunk)
+          print(f"Batch {batch}: rendering frames {start_f}..{end_f} of {total}")
           scene.frame_start = start_f
           scene.frame_end = end_f
-          scene.render.filepath = os.path.abspath('frames/frame_')
-          scene.render.image_settings.file_format = 'PNG'
+          scene.render.filepath = os.path.abspath("frames/frame_")
+          scene.render.image_settings.file_format = "PNG"
           scene.render.use_file_extension = True
           bpy.ops.render.render(animation=True)
-          "
+          SLICEEOF
+          ./blender_bin/blender -b "$(pwd)/project.blend" --python-exit-code 1 --python slice_render.py
 
       - name: Upload Rendered Frame Batch
         uses: actions/upload-artifact@v4
@@ -343,7 +400,7 @@ jobs:
   assemble_and_deliver:
     needs: [prepare, render]
     runs-on: ubuntu-latest
-    timeout-minutes: 320
+    timeout-minutes: 20
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -414,7 +471,7 @@ jobs:
           EP_TITLE: ${{ needs.prepare.outputs.episode_title }}
           EP_UNIVERSE: ${{ needs.prepare.outputs.game_universe }}
         run: |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo" \
+          curl -s -X POST "[https://api.telegram.org/bot$](https://api.telegram.org/bot$){TELEGRAM_BOT_TOKEN}/sendVideo" \
             -F "chat_id=${TELEGRAM_CHAT_ID}" \
             -F "video=@final_video.mp4" \
             -F "caption=[${EP_UNIVERSE}] ${EP_TITLE}"
@@ -433,25 +490,73 @@ jobs:
     needs: [prepare, render, assemble_and_deliver]
     if: failure()
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - name: Extract Error & Trigger Self-Healing Retry
+      - name: Extract Failed Job Log & Trigger Self-Healing Retry
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
           RETRY_COUNT: ${{ github.event.inputs.retry_count || '0' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          NEXT_RETRY=$((RETRY_COUNT + 1))
-          if [ "$NEXT_RETRY" -gt 2 ]; then
-            echo "Max cloud auto-retries (2) reached. Stopping to prevent infinite loop."
-            exit 1
-          fi
-          ERR_SNIPPET=$(gh run view "$RUN_ID" --repo "$REPO" --log-failed | tail -n 45 | tr '\n' ' ' | cut -c 1-1500)
-          echo "Triggering autonomous retry #$NEXT_RETRY with error context..."
-          gh workflow run auto_shorts.yml \
-            --repo "$REPO" \
-            -f game_universe="AUTO" \
-            -f story_concept="AUTO" \
-            -f retry_count="$NEXT_RETRY" \
-            -f previous_error="$ERR_SNIPPET"
+          cat << 'RETRYEOF' > retry_handler.py
+          import os, json, subprocess, urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          run_id = os.environ["RUN_ID"]
+          repo = os.environ["REPO"]
+          retry_count = int(os.environ.get("RETRY_COUNT") or "0")
+          next_retry = retry_count + 1
+
+          def gh_api(path):
+              req = urllib.request.Request(
+                  f"[https://api.github.com](https://api.github.com){path}",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json"
+                  }
+              )
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.read().decode("utf-8", errors="ignore")
+
+          err_snippet = "Unknown workflow error"
+          try:
+              jobs_data = json.loads(gh_api(f"/repos/{repo}/actions/runs/{run_id}/jobs"))
+              failed_jobs = [j for j in jobs_data.get("jobs", []) if j.get("conclusion") == "failure"]
+              if failed_jobs:
+                  job_log = gh_api(f"/repos/{repo}/actions/jobs/{failed_jobs[0]['id']}/logs")
+                  lines = [ln.strip() for ln in job_log.splitlines() if ln.strip()][-35:]
+                  err_snippet = " | ".join(lines)[:1400]
+          except Exception as e:
+              err_snippet = f"Log fetch note: {e}"
+
+          if next_retry > 2:
+              print("Max cloud auto-retries (2) reached. Stopping.")
+              tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+              tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+              if tg_token and tg_chat:
+                  msg = f"[GHA Render Failed] Max retries reached.\nLast error: {err_snippet[:500]}"
+                  req = urllib.request.Request(
+                      f"[https://api.telegram.org/bot](https://api.telegram.org/bot){tg_token}/sendMessage",
+                      data=json.dumps({"chat_id": tg_chat, "text": msg}).encode("utf-8"),
+                      headers={"Content-Type": "application/json"}
+                  )
+                  try:
+                      urllib.request.urlopen(req, timeout=15)
+                  except Exception:
+                      pass
+              raise SystemExit(1)
+
+          print(f"Triggering autonomous retry #{next_retry}...")
+          subprocess.run([
+              "gh", "workflow", "run", "auto_shorts.yml",
+              "--repo", repo,
+              "-f", "game_universe=AUTO",
+              "-f", "story_concept=AUTO",
+              "-f", f"retry_count={next_retry}",
+              "-f", f"previous_error={err_snippet}"
+          ], check=True)
+          RETRYEOF
+          python3 retry_handler.py
