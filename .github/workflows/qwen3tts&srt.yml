@@ -1,15 +1,15 @@
-name: Voice Clone TTS (Instruct + Inline Tags) + Auto Subtitle (2-3 Words SRT & MP3)
+name: Voice Clone TTS (Next-Level Mastering + Smart SRT & ASS Highlight)
 
 on:
   workflow_dispatch:
     inputs:
       text:
-        description: "Teks narasi (pakai [neutral], [joy], [anger], [pause:...] agar volume tetap lantang)"
+        description: "Teks narasi (kapitalisasi & tanda baca seperti BOOM!, Wait..., Best part?, — akan dipertahankan di SRT & ASS)"
         required: true
         type: string
         default: "[neutral] Good morning, and welcome to today's session. [pause:350ms] [joy] Today we have something exciting to share! [pause:400ms] [neutral] Over the next few minutes, we will walk through the main ideas together, step by step."
       instruct:
-        description: "Instruksi gaya/emosi global opsional dalam bahasa Inggris (kosongkan jika cukup pakai inline tag)"
+        description: "Instruksi gaya/emosi global opsional dalam bahasa Inggris"
         required: false
         type: string
         default: "Speak like an energetic, fast-paced action storyteller with crisp articulation and dramatic timing."
@@ -30,13 +30,28 @@ on:
         type: string
         default: "MyVoice_Roblox.wav"
       clone_mode:
-        description: "Mode clone: xvector-bin (8 KB, paling bersih untuk instruct/emosi) atau graft-qvoice (~25 MB, timbre maksimal)"
+        description: "Mode clone: graft-qvoice (~25 MB, timbre paling mirip) atau xvector-bin (8 KB, paling ringan)"
         required: true
         type: choice
-        default: "xvector-bin"
+        default: "graft-qvoice"
         options:
-          - "xvector-bin"
           - "graft-qvoice"
+          - "xvector-bin"
+      speed:
+        description: "Kecepatan bicara (--rate), misal 1.0 normal atau 1.05 - 1.10 lebih cepat tanpa ubah pitch"
+        required: false
+        type: string
+        default: "1.0"
+      seed:
+        description: "Seed angka opsional (--seed) agar hasil konsisten (kosong = acak)"
+        required: false
+        type: string
+        default: ""
+      auto_trim_silence:
+        description: "Pangkas otomatis jeda hening > 0.38s agar ritme Shorts makin rapat"
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   tts-and-subtitle:
@@ -151,7 +166,6 @@ jobs:
               --save-voice "$VOICE_FILE"
           fi
 
-          # Hapus 1.7B-Base setelah profil tersimpan agar disk runner lega untuk Stage 2
           rm -rf "$BASE_DIR"
           ls -lh "$VOICE_FILE"
 
@@ -165,12 +179,14 @@ jobs:
             echo "Model 1.7B CustomVoice sudah tersedia di cache."
           fi
 
-      - name: Generate Voice Clone TTS (1.7B + --int8 + Instruct + Inline Tags)
+      - name: Generate Voice Clone TTS (1.7B + --int8 + Instruct + Rate + Seed)
         env:
           TEXT: ${{ inputs.text }}
           INSTRUCT: ${{ inputs.instruct }}
           LANGUAGE: ${{ inputs.language }}
           CLONE_MODE: ${{ inputs.clone_mode }}
+          SPEED: ${{ inputs.speed }}
+          SEED: ${{ inputs.seed }}
         run: |
           mkdir -p work outputs
           CV_DIR="$QWEN_MODELS_DIR/qwen3-tts-1.7b"
@@ -184,7 +200,6 @@ jobs:
             MODE_FLAG="--icl-only"
           fi
 
-          # Jalankan dari /tmp/qwen3-tts agar folder assets/ untuk resep emosi inline terbaca otomatis
           cd /tmp/qwen3-tts
           CMD=(
             ./qwen_tts
@@ -201,19 +216,42 @@ jobs:
           if [ -n "${INSTRUCT// /}" ]; then
             CMD+=(--instruct "$INSTRUCT")
           fi
+          if [ -n "${SPEED// /}" ] && [ "$SPEED" != "1.0" ] && [ "$SPEED" != "1" ]; then
+            CMD+=(--rate "$SPEED")
+          fi
+          if [ -n "${SEED// /}" ]; then
+            CMD+=(--seed "$SEED")
+          fi
 
           "${CMD[@]}"
           ls -lh "$OUT_WAV"
 
-      - name: Convert audio (MP3 dinormalisasi untuk output & 16kHz WAV untuk alignment)
+      - name: Broadcast Voice Mastering (-14 LUFS) + Optional Auto-Trim Silence
+        env:
+          AUTO_TRIM: ${{ inputs.auto_trim_silence }}
         run: |
-          ffmpeg -y -hide_banner -loglevel error -i work/output_clone.wav \
-            -vn -af "dynaudnorm=f=150:g=15:p=0.95" -c:a libmp3lame -q:a 2 outputs/audio.mp3
+          MASTER_CHAIN="highpass=f=80,equalizer=f=3500:t=o:w=1.2:g=2,acompressor=threshold=-18dB:ratio=3:attack=10:release=120:makeup=2,dynaudnorm=f=150:g=15:p=0.95,loudnorm=I=-14:TP=-1:LRA=7"
+
+          if [ "$AUTO_TRIM" = "true" ]; then
+            echo "Auto-trim silence (> 0.38s) + broadcast mastering aktif"
+            AF_CHAIN="silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:stop_periods=-1:stop_duration=0.38:stop_threshold=-42dB,${MASTER_CHAIN}"
+          else
+            echo "Broadcast mastering aktif (tanpa auto-trim silence)"
+            AF_CHAIN="${MASTER_CHAIN}"
+          fi
 
           ffmpeg -y -hide_banner -loglevel error -i work/output_clone.wav \
+            -vn -af "$AF_CHAIN" -ar 24000 -ac 1 -c:a pcm_s16le work/master_24k.wav
+
+          ffmpeg -y -hide_banner -loglevel error -i work/master_24k.wav \
+            -vn -c:a libmp3lame -q:a 2 outputs/audio.mp3
+
+          ffmpeg -y -hide_banner -loglevel error -i work/master_24k.wav \
             -vn -ar 16000 -ac 1 -c:a pcm_s16le work/audio_16k.wav
 
-      # ---------- STAGE 2: FORCED ALIGNMENT & SRT (2-3 WORDS, LOWERCASE) ----------
+          ls -lh outputs/audio.mp3 work/audio_16k.wav
+
+      # ---------- STAGE 2: FORCED ALIGNMENT & SMART PHRASE SUBTITLES (SRT + ASS) ----------
 
       - name: Install NeMo Forced Aligner environment (venv terpisah)
         run: |
@@ -225,7 +263,7 @@ jobs:
           git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA/NeMo.git nfa_repo
           git -C nfa_repo sparse-checkout set tools/nemo_forced_aligner
 
-      - name: Clean text (hapus inline tag [...]) & build NFA manifest
+      - name: Clean text, simpan display tokens asli & build NFA manifest
         env:
           TEXT: ${{ inputs.text }}
         run: |
@@ -234,10 +272,10 @@ jobs:
           import os
           import re
 
-          text = os.environ["TEXT"]
+          raw_text = os.environ["TEXT"]
 
-          # Hapus semua inline markup tag seperti [joy], [sad], [sigh], [pause:500ms], [0.5]
-          text = re.sub(r"\[[^\]]+\]", " ", text)
+          # 1) Hapus semua inline markup tag seperti [joy], [sad], [sigh], [pause:500ms], [0.5]
+          no_tags = re.sub(r"\[[^\]]+\]", " ", raw_text)
 
           emoji_pattern = re.compile(
               "["
@@ -260,22 +298,33 @@ jobs:
               "]+",
               flags=re.UNICODE,
           )
-          text = emoji_pattern.sub(" ", text)
-          text = re.sub(r"[#@](\w+)", r"\1", text, flags=re.UNICODE)
-          text = re.sub(r"[^\w\s.,!?'-]", " ", text, flags=re.UNICODE)
-          text = re.sub(r"([.,!?])\1+", r"\1", text)
-          text = re.sub(r"\s+", " ", text).strip()
+          no_tags = emoji_pattern.sub(" ", no_tags)
+          no_tags = re.sub(r"[#@](\w+)", r"\1", no_tags, flags=re.UNICODE)
 
-          if not text:
+          # 2) Simpan token display asli (mempertahankan kapitalisasi, BOOM!, Wait..., Best part?, dan em-dash —)
+          disp_text = re.sub(r"—+", "— ", no_tags)
+          disp_text = re.sub(r"\s+", " ", disp_text).strip()
+          display_tokens = [tok for tok in disp_text.split() if re.search(r"\w", tok)]
+
+          with open("work/display_tokens.json", "w", encoding="utf-8") as f:
+              json.dump(display_tokens, f, ensure_ascii=False)
+
+          # 3) Teks bersih untuk NeMo Forced Aligner
+          nfa_text = re.sub(r"—+", " ", no_tags)
+          nfa_text = re.sub(r"[^\w\s.,!?'-]", " ", nfa_text, flags=re.UNICODE)
+          nfa_text = re.sub(r"([.,!?])\1+", r"\1", nfa_text)
+          nfa_text = re.sub(r"\s+", " ", nfa_text).strip()
+
+          if not nfa_text:
               raise RuntimeError("Teks kosong setelah dibersihkan.")
 
           manifest = {
               "audio_filepath": "work/audio_16k.wav",
-              "text": text,
+              "text": nfa_text,
           }
           with open("work/manifest.json", "w", encoding="utf-8") as f:
               f.write(json.dumps(manifest, ensure_ascii=False) + "\n")
-          print("Manifest dibuat:", text)
+          print(f"Manifest dibuat ({len(display_tokens)} display tokens):", nfa_text)
           PY
 
       - name: Run NeMo Forced Aligner
@@ -298,27 +347,73 @@ jobs:
             'save_output_file_formats=["ctm"]' \
             ctm_file_config.remove_blank_tokens=true
 
-      - name: Convert CTM to 2-3 word SRT (lowercase)
+      - name: Build Smart Phrase SRT & Pop-In Highlight ASS (True Casing & Punctuation)
         run: |
           .venv-nfa/bin/python - <<'PY'
           import glob
+          import json
+          import re
 
-          STRIP_CHARS = ".,!?;:'-\""
-          CLAUSE_END = (".", ",", "!", "?", ";", ":")
-          SENTENCE_END = (".", "!", "?")
+          HARD_END = (".", "!", "?", "...")
+          SOFT_END = (",", ";", ":", "—")
+          NO_END_WORDS = {
+              "a", "an", "the", "and", "or", "but", "so", "for", "nor", "yet",
+              "of", "in", "on", "at", "to", "from", "with", "by", "into", "onto",
+              "over", "under", "through", "across", "behind", "my", "your", "his",
+              "her", "its", "our", "their", "this", "that", "these", "those",
+              "is", "are", "was", "were", "be", "been", "just", "every", "half",
+              "five", "last", "first", "second", "real", "giant", "entire", "front",
+          }
 
-          def fmt_ts(seconds: float) -> str:
+          def fmt_srt_ts(seconds: float) -> str:
               ms_total = max(0, round(seconds * 1000))
               hh, rem = divmod(ms_total, 3_600_000)
               mm, rem = divmod(rem, 60_000)
               ss, ms = divmod(rem, 1000)
               return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
 
+          def fmt_ass_ts(seconds: float) -> str:
+              cs_total = max(0, round(seconds * 100))
+              hh, rem = divmod(cs_total, 360_000)
+              mm, rem = divmod(rem, 6_000)
+              ss, cs = divmod(rem, 100)
+              return f"{hh:d}:{mm:02d}:{ss:02d}.{cs:02d}"
+
+          def norm(s: str) -> str:
+              return re.sub(r"[^a-z0-9]", "", s.lower())
+
+          def fix_english_i(word: str) -> str:
+              return re.sub(r"\bi(?=(?:'[a-z]+)?\b)", "I", word)
+
+          def is_allcaps_emphasis(w_text: str) -> bool:
+              bare = re.sub(r"[^\w]", "", w_text)
+              return len(bare) >= 2 and bare.isupper()
+
+          def split_two_lines(words_list, max_one_line=20):
+              """Bagi 1 blok menjadi 2 baris seimbang jika terlalu panjang untuk layar 9:16."""
+              full = " ".join(words_list)
+              if len(words_list) <= 2 or len(full) <= max_one_line:
+                  return [words_list]
+              best_idx = 1
+              best_diff = 10**9
+              for idx in range(1, len(words_list)):
+                  left = " ".join(words_list[:idx])
+                  right = " ".join(words_list[idx:])
+                  diff = abs(len(left) - len(right))
+                  # Hindari memecah tepat setelah kata sambung/depan
+                  last_left = re.sub(r"[^a-z']", "", words_list[idx - 1].lower())
+                  if last_left in NO_END_WORDS:
+                      diff += 8
+                  if diff < best_diff:
+                      best_diff = diff
+                      best_idx = idx
+              return [words_list[:best_idx], words_list[best_idx:]]
+
           ctm_files = glob.glob("work/nfa_output/ctm/words/*.ctm")
           if not ctm_files:
               raise RuntimeError("Output CTM tidak ditemukan - alignment gagal.")
 
-          words = []
+          ctm_words = []
           with open(ctm_files[0], "r", encoding="utf-8") as f:
               for line in f:
                   parts = line.strip().split()
@@ -326,73 +421,186 @@ jobs:
                       continue
                   start = float(parts[2])
                   end = start + max(float(parts[3]), 0.05)
-                  raw_word = parts[4]
-                  clean_word = raw_word.strip(STRIP_CHARS)
-                  if not clean_word:
-                      continue
-                  words.append({
-                      "start": start,
-                      "end": end,
-                      "text": clean_word.lower(),
-                      "clause_end": raw_word.endswith(CLAUSE_END),
-                      "sentence_end": raw_word.endswith(SENTENCE_END),
+                  ctm_words.append({"start": start, "end": end, "raw": parts[4]})
+
+          with open("work/display_tokens.json", "r", encoding="utf-8") as f:
+              display_tokens = json.load(f)
+
+          # Petakan timestamp CTM kembali ke display_tokens asli (menjaga kapitalisasi & tanda baca)
+          aligned = []
+          ci = 0
+          for tok in display_tokens:
+              target = norm(tok)
+              if not target or ci >= len(ctm_words):
+                  continue
+              matched = False
+              for span in (1, 2, 3):
+                  if ci + span <= len(ctm_words):
+                      cand = "".join(norm(ctm_words[ci + k]["raw"]) for k in range(span))
+                      if cand == target:
+                          aligned.append({
+                              "start": ctm_words[ci]["start"],
+                              "end": ctm_words[ci + span - 1]["end"],
+                              "text": fix_english_i(tok),
+                          })
+                          ci += span
+                          matched = True
+                          break
+              if not matched:
+                  aligned.append({
+                      "start": ctm_words[ci]["start"],
+                      "end": ctm_words[ci]["end"],
+                      "text": fix_english_i(tok),
                   })
+                  ci += 1
 
-          # Pisahkan dulu menjadi frasa alami (berdasarkan tanda baca / jeda > 0.35s)
-          phrases = []
-          cur_phrase = []
-          for i, w in enumerate(words):
-              cur_phrase.append(w)
-              gap = (words[i + 1]["start"] - w["end"]) if i + 1 < len(words) else 999.0
-              if w["clause_end"] or gap > 0.35:
-                  phrases.append(cur_phrase)
-                  cur_phrase = []
-          if cur_phrase:
-              phrases.append(cur_phrase)
+          if not aligned:
+              raise RuntimeError("Tidak ada kata yang berhasil di-align.")
 
-          # Bagi tiap frasa menjadi potongan 2-3 kata (hindari sisa 1 kata jika bisa dibagi 2+2)
+          # Smart Phrase Chunking (frasa utuh 3-6 kata, lookahead tanda baca, anti-potongan menggantung)
+          raw_chunks = []
+          cur = []
+          n = len(aligned)
+          for i, w in enumerate(aligned):
+              cur.append(w)
+              txt = w["text"]
+              cur_chars = sum(len(x["text"]) for x in cur) + len(cur) - 1
+              next_gap = (aligned[i + 1]["start"] - w["end"]) if i + 1 < n else 999.0
+              bare_lower = re.sub(r"[^a-z']", "", txt.lower())
+
+              punct_soon = False
+              for k in (1, 2):
+                  if i + k < n:
+                      ahead_txt = aligned[i + k]["text"]
+                      ahead_chars = cur_chars + sum(len(aligned[i + j]["text"]) + 1 for j in range(1, k + 1))
+                      if ahead_txt.endswith(HARD_END + SOFT_END) and (len(cur) + k <= 7) and ahead_chars <= 44:
+                          punct_soon = True
+                          break
+
+              hard_break = txt.endswith(HARD_END) or next_gap > 0.42
+              soft_break = txt.endswith(SOFT_END) and (len(cur) >= 3 or cur_chars >= 18)
+              size_break = (not punct_soon) and (len(cur) >= 5 or cur_chars >= 30) and (bare_lower not in NO_END_WORDS)
+              max_break = len(cur) >= 7 or cur_chars >= 44
+
+              if hard_break or soft_break or size_break or max_break:
+                  raw_chunks.append(cur)
+                  cur = []
+          if cur:
+              raw_chunks.append(cur)
+
+          # Gabungkan blok super pendek (< 0.55s) kecuali penekanan ALL-CAPS atau batas kalimat
+          merged_groups = []
+          for grp in raw_chunks:
+              dur = grp[-1]["end"] - grp[0]["start"]
+              if (
+                  merged_groups
+                  and len(grp) <= 2
+                  and dur < 0.55
+                  and not is_allcaps_emphasis(grp[0]["text"])
+                  and not merged_groups[-1][-1]["text"].endswith(HARD_END)
+                  and (len(merged_groups[-1]) + len(grp) <= 7)
+              ):
+                  merged_groups[-1].extend(grp)
+              else:
+                  merged_groups.append(grp)
+
           chunks = []
-          for phrase in phrases:
-              n = len(phrase)
-              idx = 0
-              while idx < n:
-                  rem = n - idx
-                  if rem == 4:
-                      size = 2  # 4 kata -> 2 + 2 (lebih rapi daripada 3 + 1)
-                  elif rem >= 3:
-                      # Jika 2 kata pertama sudah cukup panjang (>= 16 huruf), ambil 2 kata saja
-                      len_two = len(phrase[idx]["text"]) + len(phrase[idx + 1]["text"]) + 1
-                      size = 2 if (len_two >= 16 and rem != 3) else 3
-                  else:
-                      size = rem
+          for grp in merged_groups:
+              start_t = grp[0]["start"]
+              end_t = max(grp[-1]["end"], start_t + 0.35)
+              chunks.append({
+                  "start": start_t,
+                  "end": end_t,
+                  "words": grp,
+              })
 
-                  group = phrase[idx : idx + size]
-                  chunks.append({
-                      "start": group[0]["start"],
-                      "end": max(group[-1]["end"], group[0]["start"] + 0.15),
-                      "text": " ".join(item["text"] for item in group),
-                  })
-                  idx += size
-
-          # Pastikan timestamp tidak saling bertumpuk
+          # Pastikan timestamp antar-blok tidak bertumpuk
           for i in range(len(chunks) - 1):
               if chunks[i]["end"] > chunks[i + 1]["start"]:
-                  chunks[i]["end"] = max(chunks[i]["start"] + 0.05, chunks[i + 1]["start"])
+                  chunks[i]["end"] = max(chunks[i]["start"] + 0.08, chunks[i + 1]["start"])
 
-          out_path = "outputs/subtitle.srt"
-          with open(out_path, "w", encoding="utf-8") as f:
+          # 1) Simpan outputs/subtitle.srt (1-2 baris seimbang, kapitalisasi & tanda baca asli)
+          srt_path = "outputs/subtitle.srt"
+          with open(srt_path, "w", encoding="utf-8") as f:
               for i, c in enumerate(chunks, start=1):
-                  f.write(f"{i}\n{fmt_ts(c['start'])} --> {fmt_ts(c['end'])}\n{c['text']}\n\n")
+                  lines = split_two_lines([w["text"] for w in c["words"]], max_one_line=22)
+                  srt_text = "\n".join(" ".join(ln) for ln in lines)
+                  f.write(f"{i}\n{fmt_srt_ts(c['start'])} --> {fmt_srt_ts(c['end'])}\n{srt_text}\n\n")
 
-          print(f"Berhasil membuat {len(chunks)} baris subtitle (2-3 kata, lowercase) di {out_path}")
+          # 2) Simpan outputs/subtitle.ass (9:16 1080x1920, pop-in micro-animation + highlight warna per kata)
+          ass_header = """[Script Info]
+          ScriptType: v4.00+
+          PlayResX: 1080
+          PlayResY: 1920
+          ScaledBorderAndShadow: yes
+
+          [V4+ Styles]
+          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+          Style: Default,Arial,82,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,2,70,70,360,1
+
+          [Events]
+          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+          """
+          ass_lines = [line.lstrip() for line in ass_header.strip().splitlines()]
+
+          for c in chunks:
+              grp = c["words"]
+              raw_texts = [w["text"] for w in grp]
+              wrapped_lines = split_two_lines(raw_texts, max_one_line=20)
+              line_break_idx = len(wrapped_lines[0]) if len(wrapped_lines) == 2 else -1
+
+              for wi, active_w in enumerate(grp):
+                  w_start = active_w["start"] if wi > 0 else c["start"]
+                  if wi + 1 < len(grp):
+                      w_end = max(w_start + 0.04, grp[wi + 1]["start"])
+                  else:
+                      w_end = max(w_start + 0.04, c["end"])
+
+                  # Pop-in halus hanya saat blok baru muncul (kata pertama dalam blok)
+                  pop_tag = (
+                      r"{\fscx92\fscy92\t(0,75,\fscx107\fscy107)\t(75,140,\fscx100\fscy100)}"
+                      if wi == 0 else ""
+                  )
+
+                  parts_out = []
+                  for j, item in enumerate(grp):
+                      tok = item["text"]
+                      if j == wi:
+                          if is_allcaps_emphasis(tok):
+                              # Oranye-merah menyala + sedikit membesar untuk penekanan seperti BOOM!
+                              tok_fmt = f"{{\\c&H002266FF&\\fscx112\\fscy112}}{tok}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}"
+                          else:
+                              # Kuning terang untuk kata aktif normal
+                              tok_fmt = f"{{\\c&H0000FFFF&}}{tok}{{\\c&H00FFFFFF&}}"
+                      else:
+                          tok_fmt = tok
+
+                      if j == line_break_idx:
+                          parts_out.append(r"\N" + tok_fmt)
+                      elif j > 0:
+                          parts_out.append(" " + tok_fmt)
+                      else:
+                          parts_out.append(tok_fmt)
+
+                  line_text = pop_tag + "".join(parts_out)
+                  ass_lines.append(
+                      f"Dialogue: 0,{fmt_ass_ts(w_start)},{fmt_ass_ts(w_end)},Default,,0,0,0,,{line_text}"
+                  )
+
+          ass_path = "outputs/subtitle.ass"
+          with open(ass_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(ass_lines) + "\n")
+
+          print(f"Berhasil membuat {len(chunks)} blok frasa utuh di {srt_path} dan {ass_path}")
           PY
 
-      - name: Upload SRT & Audio (1 Artifact)
+      - name: Upload Audio, SRT & ASS (1 Artifact)
         uses: actions/upload-artifact@v4
         with:
           name: tts-and-subtitle
           path: |
             outputs/audio.mp3
             outputs/subtitle.srt
+            outputs/subtitle.ass
           retention-days: 14
           if-no-files-found: error
