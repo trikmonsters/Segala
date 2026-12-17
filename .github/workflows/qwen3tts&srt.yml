@@ -7,12 +7,12 @@ on:
         description: "Teks narasi (mendukung inline tag seperti [joy], [sad], [sigh], [pause:500ms])"
         required: true
         type: string
-        default: "Good morning, and welcome to today's session. [pause:400ms] [joy] Today we have something exciting to share! [pause:500ms] [neutral] Over the next few minutes, we will walk through the main ideas together, step by step."
+        default: "[neutral] Everyone said the city's high-security vault was impossible to beat. Glowing red lasers, motion sensors, the whole deal. [pause:300ms] [joy] Challenge accepted. [pause:450ms] [neutral] I slipped right past the first beam, [pause:200ms] [surprise] and clipped the second one with my shoe! Alarms exploded across the street, and a giant security mech just powered online! [pause:400ms] [fear] Now the entire city is on lockdown! That massive robot is stomping right behind me, firing laser blasts at my heels, while half the police force sprints in from every block! [pause:350ms] [anger] Slide under the laser! Vault over the police barricade! Don't even think about slowing down! [pause:250ms] [fear] The mech just smashed straight through the roadblock in a shower of sparks, and its targeting lock is right on my back! [pause:450ms] [surprise] Dead end at the plaza, and it's charging a mega-laser! [pause:350ms] [neutral] Wait... look at that giant power generator right behind me. [pause:300ms] [awe] Time to gamble everything. [pause:450ms] [fear] I stood dead-center in front of it, waited till the last split second, [pause:250ms] [surprise] and dove out of the way! [pause:200ms] [joy] Boom! It blasted its own power grid and froze solid! [pause:500ms] [neutral] The cops just stood there stunned while I walked right past them. [pause:300ms] [joy] Best part? That vault core was a decoy, I swapped the real one five minutes ago. [pause:250ms] See ya!"
       instruct:
         description: "Instruksi gaya/emosi global opsional dalam bahasa Inggris (kosongkan jika cukup pakai inline tag)"
         required: false
         type: string
-        default: ""
+        default: "Speak like an energetic, fast-paced action storyteller with crisp articulation and dramatic timing."
       language:
         description: "Bahasa"
         required: true
@@ -28,7 +28,7 @@ on:
         description: "Path file suara referensi di repo (commit dulu filenya sebelum run)"
         required: true
         type: string
-        default: "MyVoice.wav"
+        default: "MyVoice_Roblox.wav"
       clone_mode:
         description: "Mode clone: xvector-bin (8 KB, paling bersih untuk instruct/emosi) atau graft-qvoice (~25 MB, timbre maksimal)"
         required: true
@@ -333,7 +333,7 @@ jobs:
                   words.append({
                       "start": start,
                       "end": end,
-                      "text": clean_word.upper(),
+                      "text": clean_word.lower(),
                       "clause_end": raw_word.endswith(CLAUSE_END),
                       "sentence_end": raw_word.endswith(SENTENCE_END),
                   })
