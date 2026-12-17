@@ -219,8 +219,8 @@ jobs:
         run: |
           python3 -m venv .venv-nfa
           .venv-nfa/bin/pip install -q --upgrade pip
-          .venv-nfa/bin/pip install -q --prefer-binary torch --index-url https://download.pytorch.org/whl/cpu
-          .venv-nfa/bin/pip install -q --prefer-binary "nemo_toolkit[asr]" soundfile
+          .venv-nfa/bin/pip install -q --prefer-binary "torch<2.10" --index-url https://download.pytorch.org/whl/cpu
+          .venv-nfa/bin/pip install -q --prefer-binary "torch<2.10" "nemo_toolkit[asr]" soundfile --extra-index-url https://download.pytorch.org/whl/cpu
 
           git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA/NeMo.git nfa_repo
           git -C nfa_repo sparse-checkout set tools/nemo_forced_aligner
