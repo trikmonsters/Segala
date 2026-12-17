@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       text:
-        description: "Teks narasi (kapitalisasi & tanda baca seperti BOOM!, Wait..., Best part?, — akan dipertahankan di SRT & ASS)"
+        description: "Teks narasi (gunakan teks mengalir + 2-3 [pause:...] di pergantian babak agar suara konsisten; tulis BOOM! kapital penuh untuk highlight oranye-merah)"
         required: true
         type: string
-        default: "[neutral] Good morning, and welcome to today's session. [pause:350ms] [joy] Today we have something exciting to share! [pause:400ms] [neutral] Over the next few minutes, we will walk through the main ideas together, step by step."
+        default: "Everyone said the city's high-security vault was impossible to beat. Glowing red lasers, motion sensors, the whole deal. Challenge accepted. [pause:350ms] I slipped right past the first beam—and clipped the second one with my shoe! Alarms exploded across the street, and a giant security mech just powered online!"
       instruct:
-        description: "Instruksi gaya/emosi global opsional dalam bahasa Inggris"
+        description: "Instruksi gaya/aksen global dalam bahasa Inggris"
         required: false
         type: string
-        default: "Speak like an energetic, fast-paced action storyteller with crisp articulation and dramatic timing."
+        default: "Speak in a consistent American English accent, energetic fast-paced storyteller with crisp articulation."
       language:
         description: "Bahasa"
         required: true
@@ -43,10 +43,20 @@ on:
         type: string
         default: "1.0"
       seed:
-        description: "Seed angka opsional (--seed) agar hasil konsisten (kosong = acak)"
+        description: "Seed angka (--seed) untuk menjaga karakter suara tetap konsisten antar-kalimat (kosong = acak)"
         required: false
         type: string
-        default: ""
+        default: "42"
+      ass_font:
+        description: "Font untuk subtitle.ass (pastikan font terpasang di editor/mesin render video)"
+        required: true
+        type: choice
+        default: "Montserrat ExtraBold"
+        options:
+          - "Montserrat ExtraBold"
+          - "Anton"
+          - "DejaVu Sans"
+          - "Arial"
       auto_trim_silence:
         description: "Pangkas otomatis jeda hening > 0.38s agar ritme Shorts makin rapat"
         required: false
@@ -347,15 +357,21 @@ jobs:
             'save_output_file_formats=["ctm"]' \
             ctm_file_config.remove_blank_tokens=true
 
-      - name: Build Smart Phrase SRT & Pop-In Highlight ASS (True Casing & Punctuation)
+      - name: Build Smart Phrase SRT & Pop-In Highlight ASS (True Casing & Anti-Noun-Split)
+        env:
+          ASS_FONT: ${{ inputs.ass_font }}
         run: |
           .venv-nfa/bin/python - <<'PY'
           import glob
           import json
+          import os
           import re
 
+          ASS_FONT = os.environ.get("ASS_FONT", "Montserrat ExtraBold").strip() or "Montserrat ExtraBold"
           HARD_END = (".", "!", "?", "...")
           SOFT_END = (",", ";", ":", "—")
+
+          # Kata sambung, depan, & pengubah kata benda yang tidak boleh mengakhiri blok
           NO_END_WORDS = {
               "a", "an", "the", "and", "or", "but", "so", "for", "nor", "yet",
               "of", "in", "on", "at", "to", "from", "with", "by", "into", "onto",
@@ -363,6 +379,15 @@ jobs:
               "her", "its", "our", "their", "this", "that", "these", "those",
               "is", "are", "was", "were", "be", "been", "just", "every", "half",
               "five", "last", "first", "second", "real", "giant", "entire", "front",
+              "power", "targeting", "security", "police", "motion", "glowing", "red",
+              "massive", "vault", "laser", "own", "shower", "city's",
+          }
+          # Kata yang tidak boleh mengawali blok baru (mis. "in a shower | of sparks")
+          NO_START_WORDS = {"of"}
+          # Kata gantung di akhir blok yang ditarik maju ke blok berikutnya jika kena batas max
+          PULL_FORWARD_WORDS = {
+              "a", "an", "the", "and", "or", "but", "of", "in", "on", "at", "to",
+              "was", "is", "are", "were", "my", "its", "their", "his", "her",
           }
 
           def fmt_srt_ts(seconds: float) -> str:
@@ -400,10 +425,10 @@ jobs:
                   left = " ".join(words_list[:idx])
                   right = " ".join(words_list[idx:])
                   diff = abs(len(left) - len(right))
-                  # Hindari memecah tepat setelah kata sambung/depan
-                  last_left = re.sub(r"[^a-z']", "", words_list[idx - 1].lower())
-                  if last_left in NO_END_WORDS:
-                      diff += 8
+                  last_left = re.sub(r"[^a-z'-]", "", words_list[idx - 1].lower())
+                  first_right = re.sub(r"[^a-z']", "", words_list[idx].lower())
+                  if last_left in NO_END_WORDS or "-" in last_left or first_right in NO_START_WORDS:
+                      diff += 10
                   if diff < best_diff:
                       best_diff = diff
                       best_idx = idx
@@ -457,7 +482,7 @@ jobs:
           if not aligned:
               raise RuntimeError("Tidak ada kata yang berhasil di-align.")
 
-          # Smart Phrase Chunking (frasa utuh 3-6 kata, lookahead tanda baca, anti-potongan menggantung)
+          # Smart Phrase Chunking (anti-potong sebelum 'of', setelah kata berstrip, atau modifier kata benda)
           raw_chunks = []
           cur = []
           n = len(aligned)
@@ -466,27 +491,44 @@ jobs:
               txt = w["text"]
               cur_chars = sum(len(x["text"]) for x in cur) + len(cur) - 1
               next_gap = (aligned[i + 1]["start"] - w["end"]) if i + 1 < n else 999.0
-              bare_lower = re.sub(r"[^a-z']", "", txt.lower())
+              bare_lower = re.sub(r"[^a-z'-]", "", txt.lower())
+              next_bare = re.sub(r"[^a-z']", "", aligned[i + 1]["text"].lower()) if i + 1 < n else ""
+
+              avoid_split = (
+                  bare_lower in NO_END_WORDS
+                  or ("-" in bare_lower and not txt.endswith(HARD_END + SOFT_END))
+                  or next_bare in NO_START_WORDS
+              )
 
               punct_soon = False
               for k in (1, 2):
                   if i + k < n:
                       ahead_txt = aligned[i + k]["text"]
                       ahead_chars = cur_chars + sum(len(aligned[i + j]["text"]) + 1 for j in range(1, k + 1))
-                      if ahead_txt.endswith(HARD_END + SOFT_END) and (len(cur) + k <= 7) and ahead_chars <= 44:
+                      if ahead_txt.endswith(HARD_END + SOFT_END) and (len(cur) + k <= 8) and ahead_chars <= 48:
                           punct_soon = True
                           break
 
               hard_break = txt.endswith(HARD_END) or next_gap > 0.42
               soft_break = txt.endswith(SOFT_END) and (len(cur) >= 3 or cur_chars >= 18)
-              size_break = (not punct_soon) and (len(cur) >= 5 or cur_chars >= 30) and (bare_lower not in NO_END_WORDS)
-              max_break = len(cur) >= 7 or cur_chars >= 44
+              size_break = (not punct_soon) and (not avoid_split) and (len(cur) >= 5 or cur_chars >= 30)
+              max_break = (len(cur) >= 7 or cur_chars >= 46) and (not avoid_split or len(cur) >= 8)
 
               if hard_break or soft_break or size_break or max_break:
                   raw_chunks.append(cur)
                   cur = []
           if cur:
               raw_chunks.append(cur)
+
+          # Tarik maju kata gantung (mis. "was", "of", "the") ke blok berikutnya agar tidak menggantung di akhir blok
+          for i in range(len(raw_chunks) - 1):
+              while len(raw_chunks[i]) > 2:
+                  last_txt = raw_chunks[i][-1]["text"]
+                  last_bare = re.sub(r"[^a-z']", "", last_txt.lower())
+                  if (not last_txt.endswith(HARD_END + SOFT_END)) and (last_bare in PULL_FORWARD_WORDS):
+                      raw_chunks[i + 1].insert(0, raw_chunks[i].pop())
+                  else:
+                      break
 
           # Gabungkan blok super pendek (< 0.55s) kecuali penekanan ALL-CAPS atau batas kalimat
           merged_groups = []
@@ -498,7 +540,7 @@ jobs:
                   and dur < 0.55
                   and not is_allcaps_emphasis(grp[0]["text"])
                   and not merged_groups[-1][-1]["text"].endswith(HARD_END)
-                  and (len(merged_groups[-1]) + len(grp) <= 7)
+                  and (len(merged_groups[-1]) + len(grp) <= 8)
               ):
                   merged_groups[-1].extend(grp)
               else:
@@ -519,7 +561,7 @@ jobs:
               if chunks[i]["end"] > chunks[i + 1]["start"]:
                   chunks[i]["end"] = max(chunks[i]["start"] + 0.08, chunks[i + 1]["start"])
 
-          # 1) Simpan outputs/subtitle.srt (1-2 baris seimbang, kapitalisasi & tanda baca asli)
+          # 1) Simpan outputs/subtitle.srt
           srt_path = "outputs/subtitle.srt"
           with open(srt_path, "w", encoding="utf-8") as f:
               for i, c in enumerate(chunks, start=1):
@@ -527,8 +569,8 @@ jobs:
                   srt_text = "\n".join(" ".join(ln) for ln in lines)
                   f.write(f"{i}\n{fmt_srt_ts(c['start'])} --> {fmt_srt_ts(c['end'])}\n{srt_text}\n\n")
 
-          # 2) Simpan outputs/subtitle.ass (9:16 1080x1920, pop-in micro-animation + highlight warna per kata)
-          ass_header = """[Script Info]
+          # 2) Simpan outputs/subtitle.ass (9:16 1080x1920, font pilihan + pop-in + highlight warna)
+          ass_header = f"""[Script Info]
           ScriptType: v4.00+
           PlayResX: 1080
           PlayResY: 1920
@@ -536,7 +578,7 @@ jobs:
 
           [V4+ Styles]
           Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-          Style: Default,Arial,82,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,2,70,70,360,1
+          Style: Default,{ASS_FONT},82,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,2,70,70,360,1
 
           [Events]
           Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -556,7 +598,6 @@ jobs:
                   else:
                       w_end = max(w_start + 0.04, c["end"])
 
-                  # Pop-in halus hanya saat blok baru muncul (kata pertama dalam blok)
                   pop_tag = (
                       r"{\fscx92\fscy92\t(0,75,\fscx107\fscy107)\t(75,140,\fscx100\fscy100)}"
                       if wi == 0 else ""
@@ -567,10 +608,8 @@ jobs:
                       tok = item["text"]
                       if j == wi:
                           if is_allcaps_emphasis(tok):
-                              # Oranye-merah menyala + sedikit membesar untuk penekanan seperti BOOM!
                               tok_fmt = f"{{\\c&H002266FF&\\fscx112\\fscy112}}{tok}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}"
                           else:
-                              # Kuning terang untuk kata aktif normal
                               tok_fmt = f"{{\\c&H0000FFFF&}}{tok}{{\\c&H00FFFFFF&}}"
                       else:
                           tok_fmt = tok
@@ -591,7 +630,7 @@ jobs:
           with open(ass_path, "w", encoding="utf-8") as f:
               f.write("\n".join(ass_lines) + "\n")
 
-          print(f"Berhasil membuat {len(chunks)} blok frasa utuh di {srt_path} dan {ass_path}")
+          print(f"Berhasil membuat {len(chunks)} blok frasa utuh di {srt_path} dan {ass_path} (font: {ASS_FONT})")
           PY
 
       - name: Upload Audio, SRT & ASS (1 Artifact)
