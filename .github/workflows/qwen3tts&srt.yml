@@ -28,7 +28,7 @@ on:
         description: "Path file suara referensi di repo (commit dulu filenya sebelum run)"
         required: true
         type: string
-        default: "MyVoice.wav"
+        default: "MyVoice_Roblox.wav"
       clone_mode:
         description: "Mode clone: xvector-bin (8 KB, paling bersih untuk instruct/emosi) atau graft-qvoice (~25 MB, timbre maksimal)"
         required: true
