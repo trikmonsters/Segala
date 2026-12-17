@@ -51,10 +51,10 @@ on:
         description: "Font untuk subtitle.ass (pastikan font terpasang di editor/mesin render video)"
         required: true
         type: choice
-        default: "Montserrat ExtraBold"
+        default: "Luckiest Guy"
         options:
           - "Montserrat ExtraBold"
-          - "Anton"
+          - "Luckiest Guy"
           - "DejaVu Sans"
           - "Arial"
       auto_trim_silence:
