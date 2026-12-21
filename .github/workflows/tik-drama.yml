@@ -1,16 +1,27 @@
-name: Download TikTok Short Drama
+name: Download Semua Episode Short Drama
 
 on:
   workflow_dispatch:
     inputs:
-      url:
-        description: "URL episode Short Drama (bisa lebih dari satu, pisahkan dengan spasi/baris baru)"
+      base_url:
+        description: "Base URL Short Drama (tanpa nomor episode)"
         required: true
+        default: "https://www.tiktok.com/shortdrama/episode/7715772944068137991/"
+        type: string
+      start_ep:
+        description: "Mulai dari episode"
+        required: true
+        default: "1"
+        type: string
+      end_ep:
+        description: "Sampai episode (isi angka tinggi jika belum tahu totalnya)"
+        required: true
+        default: "5"
         type: string
       quality:
         description: "Kualitas video (contoh: 720p, 1080p, atau kosongkan untuk terbaik)"
         required: false
-        default: ""
+        default: "1080p"
         type: string
 
 jobs:
@@ -27,27 +38,59 @@ jobs:
           chmod +x tiktok_crawler
 
       - name: Siapkan cookies (opsional)
-        if: ${{ secrets.TIKTOK_COOKIES != '' }}
         env:
           TIKTOK_COOKIES: ${{ secrets.TIKTOK_COOKIES }}
         run: |
-          printf '%s' "$TIKTOK_COOKIES" > cookies.txt
+          if [ -n "$TIKTOK_COOKIES" ]; then
+            printf '%s' "$TIKTOK_COOKIES" > cookies.txt
+            echo "Cookies berhasil dimuat."
+          else
+            echo "Secret TIKTOK_COOKIES kosong, lanjut tanpa cookies."
+          fi
 
-      - name: Download episode Short Drama
+      - name: Download semua episode
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          START_EP: ${{ inputs.start_ep }}
+          END_EP: ${{ inputs.end_ep }}
+          QUALITY: ${{ inputs.quality }}
         run: |
           mkdir -p downloads
-          for u in ${{ inputs.url }}; do
-            ARGS=(-output downloads)
-            if [ -n "${{ inputs.quality }}" ]; then
-              ARGS+=(-quality "${{ inputs.quality }}")
+          CLEAN_BASE="${BASE_URL%/}"
+          FAIL_COUNT=0
+          MAX_FAILS=3
+
+          for ep in $(seq "$START_EP" "$END_EP"); do
+            EP_URL="${CLEAN_BASE}/${ep}"
+            EP_DIR="downloads/ep_$(printf '%03d' "$ep")"
+            mkdir -p "$EP_DIR"
+
+            ARGS=(-output "$EP_DIR")
+            if [ -n "$QUALITY" ]; then
+              ARGS+=(-quality "$QUALITY")
             fi
             if [ -f cookies.txt ]; then
               ARGS+=(-cookies-file cookies.txt)
             fi
-            ./tiktok_crawler "${ARGS[@]}" "$u"
+
+            echo "=== Downloading episode $ep: $EP_URL ==="
+            if ./tiktok_crawler "${ARGS[@]}" "$EP_URL"; then
+              FAIL_COUNT=0
+            else
+              echo "Episode $ep gagal."
+              rmdir "$EP_DIR" 2>/dev/null || true
+              FAIL_COUNT=$((FAIL_COUNT + 1))
+              if [ "$FAIL_COUNT" -ge "$MAX_FAILS" ]; then
+                echo "Gagal $MAX_FAILS kali berturut-turut, loop dihentikan."
+                break
+              fi
+            fi
+
+            sleep 2
           done
 
       - name: Upload hasil ke Artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: shortdrama-videos
