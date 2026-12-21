@@ -1,8 +1,6 @@
 name: reel-3d-toilet-kecoa
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 jobs:
   render:
     runs-on: ubuntu-latest
