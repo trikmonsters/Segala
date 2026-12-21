@@ -21,7 +21,7 @@ on:
       quality:
         description: "Kualitas video (contoh: 720p, 1080p, atau kosongkan untuk terbaik)"
         required: false
-        default: "1080p"
+        default: ""
         type: string
 
 jobs:
