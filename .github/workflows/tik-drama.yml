@@ -1,0 +1,55 @@
+name: Download TikTok Short Drama
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL episode Short Drama (bisa lebih dari satu, pisahkan dengan spasi/baris baru)"
+        required: true
+        type: string
+      quality:
+        description: "Kualitas video (contoh: 720p, 1080p, atau kosongkan untuk terbaik)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Download tiktok_crawler binary
+        run: |
+          curl -sL -o tiktok_crawler \
+            "https://github.com/hatienl0i2612/tiktok-crawler/releases/latest/download/tiktok_crawler-linux-amd64"
+          chmod +x tiktok_crawler
+
+      - name: Siapkan cookies (opsional)
+        if: ${{ secrets.TIKTOK_COOKIES != '' }}
+        env:
+          TIKTOK_COOKIES: ${{ secrets.TIKTOK_COOKIES }}
+        run: |
+          printf '%s' "$TIKTOK_COOKIES" > cookies.txt
+
+      - name: Download episode Short Drama
+        run: |
+          mkdir -p downloads
+          for u in ${{ inputs.url }}; do
+            ARGS=(-output downloads)
+            if [ -n "${{ inputs.quality }}" ]; then
+              ARGS+=(-quality "${{ inputs.quality }}")
+            fi
+            if [ -f cookies.txt ]; then
+              ARGS+=(-cookies-file cookies.txt)
+            fi
+            ./tiktok_crawler "${ARGS[@]}" "$u"
+          done
+
+      - name: Upload hasil ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shortdrama-videos
+          path: downloads/
+          retention-days: 7
