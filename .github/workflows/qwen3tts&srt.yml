@@ -1,15 +1,15 @@
-name: Voice Clone TTS (Next-Level Mastering + Smart SRT & ASS Highlight)
+name: Voice Clone TTS
 
 on:
   workflow_dispatch:
     inputs:
       text:
-        description: "Teks narasi (gunakan teks mengalir + 2-3 [pause:...] di pergantian babak agar suara konsisten; tulis BOOM! kapital penuh untuk highlight oranye-merah)"
+        description: "Teks narasi (mendukung [style:normal|tense|excited|smug|dramatic|calm], [instruct:...], dan [pause:350ms])"
         required: true
         type: string
-        default: "Everyone said the city's high-security vault was impossible to beat. Glowing red lasers, motion sensors, the whole deal. Challenge accepted. [pause:350ms] I slipped right past the first beam—and clipped the second one with my shoe! Alarms exploded across the street, and a giant security mech just powered online!"
+        default: "[style:normal] Everyone said the city's high-security vault was impossible to beat. Glowing red lasers, motion sensors, the whole deal. [style:smug] Challenge accepted. [pause:350ms] [style:tense] I slipped right past the first beam—and clipped the second one with my shoe! Alarms exploded across the street!"
       instruct:
-        description: "Instruksi gaya/aksen global dalam bahasa Inggris"
+        description: "Instruksi gaya/aksen default untuk [style:normal] atau teks sebelum tag pertama"
         required: false
         type: string
         default: "Speak in a consistent American English accent, energetic fast-paced storyteller with crisp articulation."
@@ -43,7 +43,7 @@ on:
         type: string
         default: "1.0"
       seed:
-        description: "Seed angka (--seed) untuk menjaga karakter suara tetap konsisten antar-kalimat (kosong = acak)"
+        description: "Seed angka (--seed) untuk menjaga karakter suara tetap konsisten antar-segmen (kosong = acak)"
         required: false
         type: string
         default: "42"
@@ -53,8 +53,9 @@ on:
         type: choice
         default: "Luckiest Guy"
         options:
-          - "Montserrat ExtraBold"
           - "Luckiest Guy"
+          - "Montserrat ExtraBold"
+          - "Anton"
           - "DejaVu Sans"
           - "Arial"
       auto_trim_silence:
@@ -124,7 +125,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             libopenblas-dev ffmpeg libsndfile1
 
-      # ---------- STAGE 1: VOICE CLONE TTS (gabriele-mastrapasqua/qwen3-tts 1.7B + --int8) ----------
+      # ---------- STAGE 1: VOICE CLONE TTS (gabriele-mastrapasqua/qwen3-tts 1.7B + --int8 + Inline --instruct) ----------
 
       - name: Clone & build gabriele-mastrapasqua/qwen3-tts (Pure C + OpenBLAS)
         run: |
@@ -189,7 +190,7 @@ jobs:
             echo "Model 1.7B CustomVoice sudah tersedia di cache."
           fi
 
-      - name: Generate Voice Clone TTS (1.7B + --int8 + Instruct + Rate + Seed)
+      - name: Generate Voice Clone TTS (Per-Segment Inline --instruct + Pause)
         env:
           TEXT: ${{ inputs.text }}
           INSTRUCT: ${{ inputs.instruct }}
@@ -197,44 +198,166 @@ jobs:
           CLONE_MODE: ${{ inputs.clone_mode }}
           SPEED: ${{ inputs.speed }}
           SEED: ${{ inputs.seed }}
+          WORKSPACE_DIR: ${{ github.workspace }}
         run: |
-          mkdir -p work outputs
-          CV_DIR="$QWEN_MODELS_DIR/qwen3-tts-1.7b"
-          OUT_WAV="${{ github.workspace }}/work/output_clone.wav"
+          mkdir -p work/segments outputs
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import wave
 
-          if [ "$CLONE_MODE" = "xvector-bin" ]; then
-            VOICE_FILE="$QWEN_VOICES_DIR/voice_17b_${LANGUAGE}.bin"
-            MODE_FLAG="--xvector-only"
-          else
-            VOICE_FILE="$QWEN_VOICES_DIR/voice_17b_${LANGUAGE}.qvoice"
-            MODE_FLAG="--icl-only"
-          fi
+          workspace = pathlib.Path(os.environ["WORKSPACE_DIR"])
+          models_dir = pathlib.Path(os.environ["QWEN_MODELS_DIR"])
+          voices_dir = pathlib.Path(os.environ["QWEN_VOICES_DIR"])
+          cv_dir = models_dir / "qwen3-tts-1.7b"
 
-          cd /tmp/qwen3-tts
-          CMD=(
-            ./qwen_tts
-            -d "$CV_DIR"
-            --load-voice "$VOICE_FILE"
-            "$MODE_FLAG"
-            -l "$LANGUAGE"
-            --int8
-            -j 4
-            --text "$TEXT"
-            -o "$OUT_WAV"
+          text = os.environ["TEXT"].strip()
+          default_instruct = os.environ["INSTRUCT"].strip()
+          language = os.environ["LANGUAGE"].strip()
+          clone_mode = os.environ["CLONE_MODE"].strip()
+          speed = os.environ["SPEED"].strip()
+          seed = os.environ["SEED"].strip()
+
+          if clone_mode == "xvector-bin":
+              voice_file = voices_dir / f"voice_17b_{language}.bin"
+              mode_flag = "--xvector-only"
+          else:
+              voice_file = voices_dir / f"voice_17b_{language}.qvoice"
+              mode_flag = "--icl-only"
+
+          accent_prefix = (
+              "Speak in a consistent American English accent, "
+              if language == "English" else ""
+          )
+          fallback_normal = (
+              default_instruct
+              if default_instruct
+              else f"{accent_prefix}energetic fast-paced storyteller with crisp articulation."
           )
 
-          if [ -n "${INSTRUCT// /}" ]; then
-            CMD+=(--instruct "$INSTRUCT")
-          fi
-          if [ -n "${SPEED// /}" ] && [ "$SPEED" != "1.0" ] && [ "$SPEED" != "1" ]; then
-            CMD+=(--rate "$SPEED")
-          fi
-          if [ -n "${SEED// /}" ]; then
-            CMD+=(--seed "$SEED")
-          fi
+          STYLE_PRESETS = {
+              "normal": fallback_normal,
+              "neutral": fallback_normal,
+              "tense": f"{accent_prefix}urgent, tense, fast-paced action delivery, clear and loud.",
+              "excited": f"{accent_prefix}excited, energetic, punchy delivery with clear articulation.",
+              "smug": f"{accent_prefix}playful, confident, slightly cheeky storyteller tone.",
+              "dramatic": f"{accent_prefix}dramatic, bold, focused storytelling tone.",
+              "calm": f"{accent_prefix}calm, steady, clear storytelling tone.",
+          }
 
-          "${CMD[@]}"
-          ls -lh "$OUT_WAV"
+          TAG_RE = re.compile(
+              r"\[\s*(?:(style|instruct)\s*:\s*([^\]]+?)|(pause|break)\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?|([0-9]+(?:\.[0-9]+)?))\s*\]",
+              re.IGNORECASE,
+          )
+
+          events = []
+          cur_instruct = fallback_normal
+          pos = 0
+
+          for m in TAG_RE.finditer(text):
+              chunk = text[pos:m.start()].strip()
+              if chunk:
+                  events.append(("speak", cur_instruct, chunk))
+              pos = m.end()
+
+              kind = (m.group(1) or "").lower()
+              if kind == "style":
+                  key = m.group(2).strip().lower()
+                  cur_instruct = STYLE_PRESETS.get(key, fallback_normal)
+              elif kind == "instruct":
+                  val = m.group(2).strip()
+                  if val:
+                      cur_instruct = val
+              elif m.group(3):
+                  val = float(m.group(4))
+                  unit = (m.group(5) or "s").lower()
+                  sec = val / 1000.0 if unit == "ms" else val
+                  events.append(("pause", min(max(sec, 0.05), 5.0), None))
+              elif m.group(6):
+                  sec = float(m.group(6))
+                  events.append(("pause", min(max(sec, 0.05), 5.0), None))
+
+          tail = text[pos:].strip()
+          if tail:
+              events.append(("speak", cur_instruct, tail))
+
+          if not any(ev[0] == "speak" for ev in events):
+              raise RuntimeError("Tidak ada teks yang bisa diucapkan setelah parsing tag.")
+
+          seg_dir = workspace / "work" / "segments"
+          out_wav = workspace / "work" / "output_clone.wav"
+          pcm_parts = []
+          wav_params = None
+          speak_idx = 0
+          prev_was_speak = False
+
+          for ev_type, ev_val, ev_text in events:
+              if ev_type == "pause":
+                  if wav_params is not None:
+                      nchannels, sampwidth, framerate = wav_params
+                      silence_frames = int(round(framerate * ev_val))
+                      pcm_parts.append(b"\x00" * (silence_frames * nchannels * sampwidth))
+                  prev_was_speak = False
+                  continue
+
+              speak_idx += 1
+              seg_wav = seg_dir / f"seg_{speak_idx:03d}.wav"
+              print(f"\n[Segmen {speak_idx}] instruct: {ev_val}")
+              print(f"[Segmen {speak_idx}] text    : {ev_text}")
+
+              cmd = [
+                  "./qwen_tts",
+                  "-d", str(cv_dir),
+                  "--load-voice", str(voice_file),
+                  mode_flag,
+                  "-l", language,
+                  "--int8",
+                  "-j", "4",
+                  "--text", ev_text,
+                  "-o", str(seg_wav),
+              ]
+              if ev_val:
+                  cmd.extend(["--instruct", ev_val])
+              if speed and speed not in ("1", "1.0"):
+                  cmd.extend(["--rate", speed])
+              if seed:
+                  cmd.extend(["--seed", seed])
+
+              subprocess.run(cmd, cwd="/tmp/qwen3-tts", check=True)
+
+              with wave.open(str(seg_wav), "rb") as wf:
+                  params = (wf.getnchannels(), wf.getsampwidth(), wf.getframerate())
+                  frames = wf.readframes(wf.getnframes())
+
+              if wav_params is None:
+                  wav_params = params
+              elif params != wav_params:
+                  raise RuntimeError(f"Format WAV segmen {speak_idx} berbeda: {params} vs {wav_params}")
+
+              # Jeda mikro 0.10s otomatis antar-segmen bicara jika tidak ada [pause:...] di antaranya
+              if prev_was_speak:
+                  nchannels, sampwidth, framerate = wav_params
+                  gap_frames = int(round(framerate * 0.10))
+                  pcm_parts.append(b"\x00" * (gap_frames * nchannels * sampwidth))
+
+              pcm_parts.append(frames)
+              prev_was_speak = True
+
+          nchannels, sampwidth, framerate = wav_params
+          with wave.open(str(out_wav), "wb") as out_wf:
+              out_wf.setnchannels(nchannels)
+              out_wf.setsampwidth(sampwidth)
+              out_wf.setframerate(framerate)
+              for part in pcm_parts:
+                  out_wf.writeframes(part)
+
+          total_bytes = sum(len(p) for p in pcm_parts)
+          dur_sec = total_bytes / (framerate * nchannels * sampwidth)
+          print(f"\nSelesai menggabungkan {speak_idx} segmen -> {out_wav} ({dur_sec:.2f}s @ {framerate} Hz)")
+          PY
+          ls -lh work/output_clone.wav
 
       - name: Broadcast Voice Mastering (-14 LUFS) + Optional Auto-Trim Silence
         env:
@@ -284,7 +407,7 @@ jobs:
 
           raw_text = os.environ["TEXT"]
 
-          # 1) Hapus semua inline markup tag seperti [joy], [sad], [sigh], [pause:500ms], [0.5]
+          # 1) Hapus semua inline tag ([style:...], [instruct:...], [pause:...], dll.)
           no_tags = re.sub(r"\[[^\]]+\]", " ", raw_text)
 
           emoji_pattern = re.compile(
@@ -367,11 +490,14 @@ jobs:
           import os
           import re
 
-          ASS_FONT = os.environ.get("ASS_FONT", "Montserrat ExtraBold").strip() or "Montserrat ExtraBold"
+          ASS_FONT = os.environ.get("ASS_FONT", "Luckiest Guy").strip() or "Luckiest Guy"
+          # Luckiest Guy sudah bold & lebar secara bawaan -> ukuran 74 & Bold=0 agar tidak faux-bold
+          ASS_SIZE = 74 if ASS_FONT.lower() == "luckiest guy" else 82
+          ASS_BOLD = 0 if ASS_FONT.lower() == "luckiest guy" else -1
+
           HARD_END = (".", "!", "?", "...")
           SOFT_END = (",", ";", ":", "—")
 
-          # Kata sambung, depan, & pengubah kata benda yang tidak boleh mengakhiri blok
           NO_END_WORDS = {
               "a", "an", "the", "and", "or", "but", "so", "for", "nor", "yet",
               "of", "in", "on", "at", "to", "from", "with", "by", "into", "onto",
@@ -382,9 +508,7 @@ jobs:
               "power", "targeting", "security", "police", "motion", "glowing", "red",
               "massive", "vault", "laser", "own", "shower", "city's",
           }
-          # Kata yang tidak boleh mengawali blok baru (mis. "in a shower | of sparks")
           NO_START_WORDS = {"of"}
-          # Kata gantung di akhir blok yang ditarik maju ke blok berikutnya jika kena batas max
           PULL_FORWARD_WORDS = {
               "a", "an", "the", "and", "or", "but", "of", "in", "on", "at", "to",
               "was", "is", "are", "were", "my", "its", "their", "his", "her",
@@ -415,7 +539,6 @@ jobs:
               return len(bare) >= 2 and bare.isupper()
 
           def split_two_lines(words_list, max_one_line=20):
-              """Bagi 1 blok menjadi 2 baris seimbang jika terlalu panjang untuk layar 9:16."""
               full = " ".join(words_list)
               if len(words_list) <= 2 or len(full) <= max_one_line:
                   return [words_list]
@@ -451,7 +574,6 @@ jobs:
           with open("work/display_tokens.json", "r", encoding="utf-8") as f:
               display_tokens = json.load(f)
 
-          # Petakan timestamp CTM kembali ke display_tokens asli (menjaga kapitalisasi & tanda baca)
           aligned = []
           ci = 0
           for tok in display_tokens:
@@ -482,7 +604,6 @@ jobs:
           if not aligned:
               raise RuntimeError("Tidak ada kata yang berhasil di-align.")
 
-          # Smart Phrase Chunking (anti-potong sebelum 'of', setelah kata berstrip, atau modifier kata benda)
           raw_chunks = []
           cur = []
           n = len(aligned)
@@ -520,7 +641,6 @@ jobs:
           if cur:
               raw_chunks.append(cur)
 
-          # Tarik maju kata gantung (mis. "was", "of", "the") ke blok berikutnya agar tidak menggantung di akhir blok
           for i in range(len(raw_chunks) - 1):
               while len(raw_chunks[i]) > 2:
                   last_txt = raw_chunks[i][-1]["text"]
@@ -530,7 +650,6 @@ jobs:
                   else:
                       break
 
-          # Gabungkan blok super pendek (< 0.55s) kecuali penekanan ALL-CAPS atau batas kalimat
           merged_groups = []
           for grp in raw_chunks:
               dur = grp[-1]["end"] - grp[0]["start"]
@@ -556,12 +675,10 @@ jobs:
                   "words": grp,
               })
 
-          # Pastikan timestamp antar-blok tidak bertumpuk
           for i in range(len(chunks) - 1):
               if chunks[i]["end"] > chunks[i + 1]["start"]:
                   chunks[i]["end"] = max(chunks[i]["start"] + 0.08, chunks[i + 1]["start"])
 
-          # 1) Simpan outputs/subtitle.srt
           srt_path = "outputs/subtitle.srt"
           with open(srt_path, "w", encoding="utf-8") as f:
               for i, c in enumerate(chunks, start=1):
@@ -569,7 +686,6 @@ jobs:
                   srt_text = "\n".join(" ".join(ln) for ln in lines)
                   f.write(f"{i}\n{fmt_srt_ts(c['start'])} --> {fmt_srt_ts(c['end'])}\n{srt_text}\n\n")
 
-          # 2) Simpan outputs/subtitle.ass (9:16 1080x1920, font pilihan + pop-in + highlight warna)
           ass_header = f"""[Script Info]
           ScriptType: v4.00+
           PlayResX: 1080
@@ -578,7 +694,7 @@ jobs:
 
           [V4+ Styles]
           Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-          Style: Default,{ASS_FONT},82,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,2,70,70,360,1
+          Style: Default,{ASS_FONT},{ASS_SIZE},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,{ASS_BOLD},0,0,0,100,100,0,0,1,6,3,2,70,70,360,1
 
           [Events]
           Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -630,7 +746,7 @@ jobs:
           with open(ass_path, "w", encoding="utf-8") as f:
               f.write("\n".join(ass_lines) + "\n")
 
-          print(f"Berhasil membuat {len(chunks)} blok frasa utuh di {srt_path} dan {ass_path} (font: {ASS_FONT})")
+          print(f"Berhasil membuat {len(chunks)} blok frasa utuh di {srt_path} dan {ass_path} (font: {ASS_FONT} {ASS_SIZE}px)")
           PY
 
       - name: Upload Audio, SRT & ASS (1 Artifact)
