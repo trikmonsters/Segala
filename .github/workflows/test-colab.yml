@@ -1,0 +1,46 @@
+name: Test Google Colab CLI
+
+on:
+  workflow_dispatch: # Supaya bisa dijalankan manual dari tab Actions
+
+jobs:
+  run-colab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install google-colab-cli
+        run: uv tool install google-colab-cli
+
+      - name: Decode ADC credentials
+        env:
+          COLAB_ADC_B64: ${{ secrets.COLAB_ADC_B64 }}
+        run: |
+          printf '%s' "$COLAB_ADC_B64" | tr -d '[:space:]' | base64 -d > /tmp/adc.json
+          echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json" >> "$GITHUB_ENV"
+
+      - name: Verify auth & run test script
+        run: |
+          colab --auth=adc sessions
+
+          cat << 'EOF' > /tmp/test_colab.py
+          import platform, sys
+          print("Halo dari Google Colab!")
+          print("Python:", sys.version)
+          print("OS:", platform.platform())
+          EOF
+
+          # Pakai CPU dulu untuk uji coba awal.
+          # Untuk tes GPU, ganti baris di bawah menjadi:
+          # colab --auth=adc run --gpu T4 /tmp/test_colab.py
+          colab --auth=adc run /tmp/test_colab.py
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f /tmp/adc.json /tmp/test_colab.py
