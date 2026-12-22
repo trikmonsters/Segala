@@ -28,7 +28,7 @@ jobs:
 
       - name: Restore Colab auth token
         env:
-          COLAB_TOKEN_JSON_B64: ${{ secrets.COLAB_TOKEN_JSON_B64 }}
+          COLAB_TOKEN_JSON_B64: ${{ secrets.COLAB_TOKEN_B64 }}
         run: |
           mkdir -p ~/.config/colab-cli
           echo "$COLAB_TOKEN_JSON_B64" | base64 -d > ~/.config/colab-cli/token.json
@@ -68,7 +68,7 @@ jobs:
         run: |
           # Jaminan sesi di-stop jika terjadi kesalahan agar tidak menggantung
           trap 'colab stop -s ciJob || true' EXIT
-          colab new -s ciJob --gpu T4
+          colab new -s ciJob --gpu A100
           colab install -s ciJob -r requirements.txt
           colab exec -s ciJob -f train.py
 
