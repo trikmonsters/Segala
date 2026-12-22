@@ -75,6 +75,11 @@ jobs:
             echo "=== Downloading episode $ep: $EP_URL ==="
             if ./tiktok_crawler "${ARGS[@]}" "$EP_URL"; then
               FAIL_COUNT=0
+              # Convert H.265 (HEVC) -> H.264 agar kompatibel di semua pemutar
+              TEMP_FILE="downloads/ep_$(printf '%03d' "$ep")_h264.mp4"
+              if ffmpeg -y -i "$EP_FILE" -c:v libx264 -preset fast -crf 20 -c:a copy -movflags +faststart "$TEMP_FILE"; then
+                mv "$TEMP_FILE" "$EP_FILE"
+              fi
             else
               echo "Episode $ep gagal."
               rm -f "$EP_FILE"
