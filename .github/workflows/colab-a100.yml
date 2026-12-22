@@ -1,0 +1,51 @@
+name: Train on Colab A100
+
+on:
+  workflow_dispatch:
+
+jobs:
+  train-on-colab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Colab CLI
+        run: pip install google-colab-cli
+
+      - name: Restore ADC credentials from Base64
+        env:
+          COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
+        run: |
+          mkdir -p ~/.config/gcloud
+          echo "$COLAB_ADC_JSON_B64" | base64 --decode > ~/.config/gcloud/application_default_credentials.json
+          chmod 600 ~/.config/gcloud/application_default_credentials.json
+
+      - name: Verify ADC auth
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: $HOME/.config/gcloud/application_default_credentials.json
+        run: |
+          colab --auth=adc whoami
+          colab --auth=adc usage
+
+      - name: Run training on A100
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: $HOME/.config/gcloud/application_default_credentials.json
+        run: |
+          colab --auth=adc run --gpu A100 src/train.py -- \
+            --config configs/prod.yaml \
+            --output-dir artifacts/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-output
+          path: artifacts/
+          if-no-files-found: warn
