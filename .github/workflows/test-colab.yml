@@ -39,7 +39,7 @@ jobs:
           # Pakai CPU dulu untuk uji coba awal.
           # Untuk tes GPU, ganti baris di bawah menjadi:
           # colab --auth=adc run --gpu T4 /tmp/test_colab.py
-          colab --auth=adc run --gpu A100 /tmp/test_colab.py
+          colab --auth=adc run --gpu L4 /tmp/test_colab.py
 
       - name: Cleanup credentials
         if: always()
