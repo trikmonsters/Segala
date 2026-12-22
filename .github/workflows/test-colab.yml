@@ -1,7 +1,18 @@
 name: Test Google Colab CLI
 
 on:
-  workflow_dispatch: # Supaya bisa dijalankan manual dari tab Actions
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Pilih jenis runtime"
+        required: true
+        type: choice
+        default: "CPU"
+        options:
+          - CPU
+          - T4
+          - L4
+          - A100
 
 jobs:
   run-colab:
@@ -26,6 +37,8 @@ jobs:
           echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json" >> "$GITHUB_ENV"
 
       - name: Verify auth & run test script
+        env:
+          GPU_TYPE: ${{ inputs.gpu }}
         run: |
           colab --auth=adc sessions
 
@@ -36,10 +49,13 @@ jobs:
           print("OS:", platform.platform())
           EOF
 
-          # Pakai CPU dulu untuk uji coba awal.
-          # Untuk tes GPU, ganti baris di bawah menjadi:
-          # colab --auth=adc run --gpu T4 /tmp/test_colab.py
-          colab --auth=adc run --gpu L4 /tmp/test_colab.py
+          if [ "$GPU_TYPE" = "CPU" ]; then
+            echo "Menjalankan di CPU..."
+            colab --auth=adc run /tmp/test_colab.py
+          else
+            echo "Menjalankan di GPU $GPU_TYPE..."
+            colab --auth=adc run --gpu "$GPU_TYPE" /tmp/test_colab.py
+          fi
 
       - name: Cleanup credentials
         if: always()
