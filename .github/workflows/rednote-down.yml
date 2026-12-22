@@ -67,9 +67,11 @@ jobs:
         run: |
           mkdir -p ../downloads/media ../downloads/excel
           python3 - << 'EOF'
+          import inspect
           import os
           import sys
           from spider.spider import Data_Spider
+          from xhs_utils.xhs_pc import XHSPcAuth
 
           profile_url = os.environ["PROFILE_URL"].strip()
           save_choice = os.environ["SAVE_CHOICE"].strip()
@@ -80,14 +82,22 @@ jobs:
               "excel": "../downloads/excel",
           }
 
-          data_spider = Data_Spider()
-          note_list, success, msg = data_spider.spider_user_all_note(
-              user_url=profile_url,
-              cookies_str=cookies_str,
-              base_path=base_path,
-              save_choice=save_choice,
-              excel_name="rednote_profile",
-          )
+          auth = XHSPcAuth.from_cookie(cookies_str)
+          data_spider = Data_Spider(auth)
+
+          sig = inspect.signature(data_spider.spider_user_all_note)
+          print(f"Signature spider_user_all_note: {sig}")
+
+          kwargs = {
+              "user_url": profile_url,
+              "base_path": base_path,
+              "save_choice": save_choice,
+              "excel_name": "rednote_profile",
+          }
+          if "cookies_str" in sig.parameters:
+              kwargs["cookies_str"] = cookies_str
+
+          note_list, success, msg = data_spider.spider_user_all_note(**kwargs)
 
           print(f"Success: {success}")
           print(f"Message: {msg}")
