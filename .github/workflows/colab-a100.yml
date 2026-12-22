@@ -22,7 +22,7 @@ jobs:
 
       - name: Restore ADC credentials from Base64
         env:
-          COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
+          COLAB_TOKEN_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
         run: |
           mkdir -p ~/.config/gcloud
           echo "$COLAB_ADC_JSON_B64" | base64 --decode > ~/.config/gcloud/application_default_credentials.json
