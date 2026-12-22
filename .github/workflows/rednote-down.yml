@@ -1,0 +1,115 @@
+name: Download RedNote Profile (Spider_XHS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile_url:
+        description: "URL profil RedNote (https://www.xiaohongshu.com/user/profile/...)"
+        required: true
+        type: string
+      save_choice:
+        description: "Data yang disimpan"
+        required: true
+        default: "media"
+        type: choice
+        options:
+          - media
+          - all
+          - excel
+      video_only:
+        description: "Simpan hanya file video (.mp4)"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Clone Spider_XHS
+        run: |
+          git clone --depth 1 https://github.com/cv-cat/Spider_XHS.git spider_xhs
+
+      - name: Install dependencies
+        working-directory: spider_xhs
+        run: |
+          pip install -r requirements.txt
+          npm install
+
+      - name: Siapkan Cookies (.env)
+        working-directory: spider_xhs
+        env:
+          REDNOTE_COOKIES: ${{ secrets.REDNOTE_COOKIES }}
+        run: |
+          if [ -z "$REDNOTE_COOKIES" ]; then
+            echo "Error: Secret REDNOTE_COOKIES belum diisi."
+            exit 1
+          fi
+          printf "COOKIES='%s'\n" "$REDNOTE_COOKIES" > .env
+          echo "Cookies berhasil dimuat."
+
+      - name: Crawl profil dan download postingan
+        working-directory: spider_xhs
+        env:
+          PROFILE_URL: ${{ inputs.profile_url }}
+          SAVE_CHOICE: ${{ inputs.save_choice }}
+          REDNOTE_COOKIES: ${{ secrets.REDNOTE_COOKIES }}
+        run: |
+          mkdir -p ../downloads/media ../downloads/excel
+          python3 - << 'EOF'
+          import os
+          import sys
+          from spider.spider import Data_Spider
+
+          profile_url = os.environ["PROFILE_URL"].strip()
+          save_choice = os.environ["SAVE_CHOICE"].strip()
+          cookies_str = os.environ["REDNOTE_COOKIES"].strip()
+
+          base_path = {
+              "media": "../downloads/media",
+              "excel": "../downloads/excel",
+          }
+
+          data_spider = Data_Spider()
+          note_list, success, msg = data_spider.spider_user_all_note(
+              user_url=profile_url,
+              cookies_str=cookies_str,
+              base_path=base_path,
+              save_choice=save_choice,
+              excel_name="rednote_profile",
+          )
+
+          print(f"Success: {success}")
+          print(f"Message: {msg}")
+          print(f"Total notes ditemukan: {len(note_list) if note_list else 0}")
+
+          if not success:
+              sys.exit(1)
+          EOF
+
+      - name: Filter hanya video (.mp4)
+        env:
+          VIDEO_ONLY: ${{ inputs.video_only }}
+        run: |
+          if [ "$VIDEO_ONLY" = "true" ] && [ -d downloads/media ]; then
+            find downloads/media -type f ! -iname "*.mp4" -delete
+            find downloads/media -type d -empty -delete
+          fi
+
+      - name: Upload hasil ke Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rednote-downloads
+          path: downloads/
+          retention-days: 7
