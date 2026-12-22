@@ -20,7 +20,7 @@ jobs:
 
       - name: Decode ADC credentials
         env:
-          COLAB_ADC_B64: ${{ secrets.COLAB_ADC_B64 }}
+          COLAB_ADC_B64: ${{ secrets.COLAB_TOKEN_B64 }}
         run: |
           printf '%s' "$COLAB_ADC_B64" | tr -d '[:space:]' | base64 -d > /tmp/adc.json
           echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json" >> "$GITHUB_ENV"
@@ -39,7 +39,7 @@ jobs:
           # Pakai CPU dulu untuk uji coba awal.
           # Untuk tes GPU, ganti baris di bawah menjadi:
           # colab --auth=adc run --gpu T4 /tmp/test_colab.py
-          colab --auth=adc run /tmp/test_colab.py
+          colab --auth=adc run --gpu A100 /tmp/test_colab.py
 
       - name: Cleanup credentials
         if: always()
