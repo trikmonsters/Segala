@@ -40,15 +40,15 @@ jobs:
         env:
           GPU_TYPE: ${{ inputs.gpu }}
         run: |
+          colab --auth=adc whoami
+          colab --auth=adc usage
           colab --auth=adc sessions
-
           cat << 'EOF' > /tmp/test_colab.py
           import platform, sys
           print("Halo dari Google Colab!")
           print("Python:", sys.version)
           print("OS:", platform.platform())
           EOF
-
           if [ "$GPU_TYPE" = "CPU" ]; then
             echo "Menjalankan di CPU..."
             colab --auth=adc run /tmp/test_colab.py
@@ -57,6 +57,8 @@ jobs:
             colab --auth=adc run --gpu "$GPU_TYPE" /tmp/test_colab.py
           fi
 
-      - name: Cleanup credentials
+      - name: Cleanup sessions & credentials
         if: always()
-        run: rm -f /tmp/adc.json /tmp/test_colab.py
+        run: |
+          colab --auth=adc stop --all || true
+          rm -f /tmp/adc.json /tmp/test_colab.py
