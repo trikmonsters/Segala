@@ -1,0 +1,175 @@
+name: Render Video
+on: workflow_dispatch
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Pillow, FFmpeg, font
+        run: |
+          pip install Pillow
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Tulis script render
+        run: |
+          cat > render.py << 'PY'
+          import os, zipfile, urllib.request, subprocess, textwrap
+          from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+          URL = "https://cdn.fbsbx.com/v/t65.102178-21/979150905_1812108017591446_4577592624533063515_n.jpg/asset_vox_video1_FINAL.zip?_nc_ht=cdn.fbsbx.com&_nc_ohc=MTCV72C4HpUQ7kNvwG-Cwyp&sdl=1&ccb=14-4&oh=00_AQbi3bVYR8i7odeco9jbPXxEo8V7hLJP2jM0q2zIuBGZug&oe=6B5A3857&_nc_sid=4ee932"
+          W, H, FPS = 1280, 720, 10
+          fb = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          def F(s): return ImageFont.truetype(fb, s)
+          def ease(t): return 1 - (1 - t) ** 3
+
+          # download semua asset sekaligus dari URL CDN
+          urllib.request.urlretrieve(URL, "paket.zip")
+          print("zip MB:", os.path.getsize("paket.zip") // 1024 // 1024, flush=True)
+          zipfile.ZipFile("paket.zip").extractall("asset")
+          print(sorted(os.listdir("asset")), flush=True)
+
+          # susun 7 scene dari asset transparan
+          bg = Image.open("asset/background_koran.webp").convert("RGB").resize((W, H))
+          def paste(c, name, cx, cy, w, angle=0):
+              p = f"asset/{name}_cutout.png"
+              if not os.path.exists(p):
+                  print("missing", name); return
+              im = Image.open(p).convert("RGBA")
+              box = im.getbbox()
+              if box: im = im.crop(box)
+              im = im.resize((w, int(im.height * w / im.width)))
+              if angle: im = im.rotate(angle, expand=True, resample=Image.BICUBIC)
+              sh = Image.new("RGBA", im.size, (0,0,0,0))
+              sh.putalpha(im.split()[3].point(lambda a: int(a * 0.35)))
+              sh = sh.filter(ImageFilter.GaussianBlur(8))
+              c.paste(sh, (cx - im.width//2 + 10, cy - im.height//2 + 12), sh)
+              c.paste(im, (cx - im.width//2, cy - im.height//2), im)
+
+          def headline(c, text):
+              d = ImageDraw.Draw(c); f = F(54)
+              tw = d.textlength(text, font=f); x = (W - tw) // 2
+              d.rectangle([x-14, 64, x+tw+14, 138], fill=(255,235,120))
+              d.text((x, 70), text, font=f, fill=(20,20,20))
+
+          scene_defs = [
+           ("TEMPE NAIK LAGI?", [("pasar",330,430,520,0),("tempe",850,400,420,-4),("label_harga",1080,220,260,10),("kedelai",620,560,300,0)]),
+           ("Rp18.400 PER DOLAR", [("dolar",360,420,560,-3),("rupiah",900,450,520,3),("grafik_turun",640,560,620,0),("stempel_rekor",980,210,420,-8)]),
+           ("DOLAR MENGUAT, UANG KELUAR", [("peta_dunia",640,430,900,0),("bank_amerika",300,500,380,0),("investor",980,470,300,0),("panah_merah",700,300,360,0)]),
+           ("KENAPA RUPIAH LEBIH LEMAH?", [("peta_asean",420,440,640,0),("gedung_pemerintah",940,430,560,0),("grafik_turun",900,600,420,0)]),
+           ("YANG KENA: DAPUR KAMU", [("mi_instan",240,460,320,0),("roti",520,470,340,0),("obat",790,460,300,0),("hp",1030,450,260,0),("pom_bensin",640,600,260,0)]),
+           ("BI MELAWAN: BUNGA 6,25%", [("gedung_bi",320,450,340,0),("timbangan",720,450,520,0),("warung_umkm",1050,520,380,0),("kartu_kredit",980,250,340,-6)]),
+           ("MENUJU 20.000?", [("tali_jurang",640,470,980,0),("papan_20000",980,300,340,4),("tempe",300,540,320,-4),("ikon_komentar",1120,580,200,0)]),
+          ]
+          os.makedirs("scenes", exist_ok=True)
+          for i, (title, items) in enumerate(scene_defs, 1):
+              c = bg.copy().convert("RGBA")
+              for name, cx, cy, w, a in items: paste(c, name, cx, cy, w, a)
+              headline(c, title)
+              c.convert("RGB").save(f"scenes/scene{i}.jpg", quality=92)
+          print("7 scene jadi", flush=True)
+
+          # subtitle mengikuti naskah, total 313 detik
+          subs = [
+           (1,"Tempe yang dulu murah, sekarang harganya naik lagi."),
+           (1,"Bukan cuma tempe. Minyak goreng dan kebutuhan dapur ikut naik."),
+           (1,"Penyebabnya bukan di pasar. Penyebabnya jauh di luar negeri."),
+           (1,"Satu angka yang menentukan semuanya: kurs dolar."),
+           (2,"Rupiah tembus delapan belas ribu empat ratus per dolar."),
+           (2,"Ini level terlemah dalam sejarah."),
+           (2,"Padahal dulu kita pernah di bawah sepuluh ribu."),
+           (2,"Setiap rupiah melemah, harga barang impor ikut naik."),
+           (3,"Dolar menguat karena ekonomi Amerika sedang panas."),
+           (3,"Bank sentral Amerika menahan bunga tetap tinggi."),
+           (3,"Investor menarik uangnya dari negara berkembang."),
+           (3,"Uang keluar, rupiah tertekan. Sesederhana itu."),
+           (4,"Tapi kenapa rupiah lebih lemah dari tetangga?"),
+           (4,"Ringgit dan baht turun jauh lebih sedikit."),
+           (4,"Kita masih impor banyak: kedelai, gandum, minyak."),
+           (4,"Ditambah belanja pemerintah yang besar."),
+           (5,"Dampaknya langsung terasa di dapur kamu."),
+           (5,"Mi instan, roti, dan obat bahan bakunya impor."),
+           (5,"HP dan elektronik juga dibeli pakai dolar."),
+           (5,"Bensin naik, ongkos kirim naik, semua ikut naik."),
+           (6,"【entity-Bank Indonesia¦canonical_name=Bank Indonesia】 melawan dengan menaikkan bunga."),
+           (6,"Bunga acuan naik sampai enam koma dua lima persen."),
+           (6,"Tapi kredit rumah dan usaha jadi lebih mahal."),
+           (6,"Warung dan UMKM yang paling dulu merasakannya."),
+           (7,"Pertanyaannya sekarang: berhenti di sini, atau lanjut?"),
+           (7,"Kalau dolar terus menguat, dua puluh ribu bukan mustahil."),
+           (7,"Yang kena bukan cuma orang kaya. Yang kena kita semua."),
+           (7,"Menurut kamu, rupiah bakal tembus dua puluh ribu? Komentar di bawah."),
+          ]
+          DUR = 313 / len(subs)
+          scenes = {i: Image.open(f"scenes/scene{i}.jpg").convert("RGB").resize((W*2, H*2)) for i in range(1, 8)}
+
+          def chart_bars(d, t):
+              x, y = 880, 120
+              d.rounded_rectangle([x-20,y-20,x+340,y+250], 16, fill=(255,255,255))
+              d.text((x,y), "Penurunan mata uang", font=F(22), fill=(20,20,20))
+              for i,(lab,val,col) in enumerate([("Rupiah",9,(220,40,40)),("Ringgit",3,(240,160,40)),("Baht",1.6,(40,160,80))]):
+                  yy = y + 55 + i*58
+                  d.text((x,yy), lab, font=F(20), fill=(20,20,20))
+                  d.rectangle([x+110,yy+2,x+110+val*20*ease(t),yy+24], fill=col)
+                  d.text((x+118+val*20,yy), f"-{val}%".replace(".",","), font=F(20), fill=(20,20,20))
+
+          def chart_line(d, t):
+              x, y = 80, 110
+              d.rounded_rectangle([x-20,y-20,x+460,y+240], 16, fill=(255,255,255))
+              d.text((x,y), "Kurs dolar (ribu Rp)", font=F(22), fill=(20,20,20))
+              pts = [(x+20,y+180),(x+110,y+160),(x+200,y+130),(x+290,y+95),(x+380,y+45)]
+              n = max(2, int(len(pts)*ease(t)) + 1)
+              d.line(pts[:n], fill=(220,40,40), width=6)
+              for (px,py),lab in zip(pts[:n], ["10","13","15","16,5","18,4"]):
+                  d.ellipse([px-7,py-7,px+7,py+7], fill=(220,40,40))
+                  d.text((px-14,py-34), lab, font=F(19), fill=(20,20,20))
+
+          def big_num(d, txt, t):
+              s = int(92 * (0.6 + 0.4*ease(t))); f = F(s)
+              tw = d.textlength(txt, font=f); x = (W-tw)//2
+              d.rounded_rectangle([x-30,120,x+tw+30,120+s+40], 18, fill=(20,20,20))
+              d.text((x,140), txt, font=f, fill=(255,235,120))
+
+          proc = subprocess.Popen(
+              ["ffmpeg","-y","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}",
+               "-r",str(FPS),"-i","-","-c:v","libx264","-pix_fmt","yuv420p",
+               "-crf","20","video_rupiah_anim.mp4"], stdin=subprocess.PIPE)
+
+          total = int(313 * FPS)
+          for frame in range(total):
+              t_sec = frame / FPS
+              idx = min(int(t_sec / DUR), len(subs)-1)
+              sc, txt = subs[idx]
+              local = (t_sec - idx*DUR) / DUR
+              zoom = 1.0 + 0.05*local
+              cw, ch = int(W*2/zoom), int(H*2/zoom)
+              x0, y0 = (W*2-cw)//2, (H*2-ch)//2
+              im = scenes[sc].crop((x0,y0,x0+cw,y0+ch)).resize((W,H), Image.LANCZOS)
+              d = ImageDraw.Draw(im, "RGBA")
+              anim = min(1.0, local*DUR)
+              if idx == 4: big_num(d, "Rp18.400", anim)
+              if idx in (12,13): chart_bars(d, anim)
+              if idx in (6,24,25): chart_line(d, anim)
+              if idx == 21: big_num(d, "6,25%", anim)
+              lines = textwrap.wrap(txt, 52); f = F(34); lh = 44
+              bh = lh*len(lines) + 28
+              slide = int(40 * (1 - ease(min(1.0, local*DUR/0.5))))
+              y = H - bh - 24 + slide
+              d.rounded_rectangle([90,y,W-90,y+bh], 14, fill=(0,0,0,215))
+              for j,line in enumerate(lines):
+                  tw = d.textlength(line, font=f)
+                  d.text(((W-tw)//2, y+14+j*lh), line, font=f, fill=(255,255,255))
+              d.rectangle([0,H-6,W*(frame+1)/total,H], fill=(255,210,0))
+              proc.stdin.write(im.tobytes())
+              if frame % 200 == 0: print(frame, "/", total, flush=True)
+          proc.stdin.close(); proc.wait()
+          print("selesai", os.path.getsize("video_rupiah_anim.mp4")//1024//1024, "MB")
+          PY
+
+      - name: Render
+        run: python render.py
+
+      - name: Upload hasil video
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-rupiah
+          path: video_rupiah_anim.mp4
