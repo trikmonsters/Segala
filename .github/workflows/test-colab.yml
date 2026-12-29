@@ -17,7 +17,7 @@ on:
 jobs:
   run-colab:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 210
 
     steps:
       - name: Checkout repository
@@ -36,29 +36,59 @@ jobs:
           printf '%s' "$COLAB_ADC_B64" | tr -d '[:space:]' | base64 -d > /tmp/adc.json
           echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json" >> "$GITHUB_ENV"
 
-      - name: Verify auth & run test script
+      - name: Run Colab with auto-retry (3 jam, jeda acak 2-5 menit)
         env:
           GPU_TYPE: ${{ inputs.gpu }}
         run: |
-          colab --auth=adc whoami
-          colab --auth=adc usage
-          colab --auth=adc sessions
           cat << 'EOF' > /tmp/test_colab.py
           import platform, sys
           print("Halo dari Google Colab!")
           print("Python:", sys.version)
           print("OS:", platform.platform())
           EOF
-          if [ "$GPU_TYPE" = "CPU" ]; then
-            echo "Menjalankan di CPU..."
-            colab --auth=adc run /tmp/test_colab.py
-          else
-            echo "Menjalankan di GPU $GPU_TYPE..."
-            colab --auth=adc run --gpu "$GPU_TYPE" /tmp/test_colab.py
-          fi
 
-      - name: Cleanup sessions & credentials
+          START_TIME=$(date +%s)
+          MAX_DURATION=$((3 * 3600))
+          ATTEMPT=1
+
+          while true; do
+            echo "=========================================="
+            echo "Percobaan ke-$ATTEMPT | $(date '+%Y-%m-%d %H:%M:%S UTC')"
+            colab --auth=adc usage || true
+            colab --auth=adc sessions || true
+
+            if [ "$GPU_TYPE" = "CPU" ]; then
+              echo "Menjalankan di CPU..."
+              if colab --auth=adc run /tmp/test_colab.py; then
+                echo "Berhasil pada percobaan ke-$ATTEMPT!"
+                exit 0
+              fi
+            else
+              echo "Menjalankan di GPU $GPU_TYPE..."
+              if colab --auth=adc run --gpu "$GPU_TYPE" /tmp/test_colab.py; then
+                echo "Berhasil pada percobaan ke-$ATTEMPT!"
+                exit 0
+              fi
+            fi
+
+            NOW=$(date +%s)
+            ELAPSED=$((NOW - START_TIME))
+            if [ "$ELAPSED" -ge "$MAX_DURATION" ]; then
+              echo "Gagal setelah mencoba selama 3 jam ($ATTEMPT percobaan). Berhenti."
+              exit 1
+            fi
+
+            WAIT_SEC=$((120 + RANDOM % 181))
+            REMAINING=$((MAX_DURATION - ELAPSED))
+            if [ "$WAIT_SEC" -gt "$REMAINING" ]; then
+              WAIT_SEC=$REMAINING
+            fi
+
+            echo "Gagal pada percobaan ke-$ATTEMPT. Menunggu ${WAIT_SEC}s ($((WAIT_SEC / 60))m $((WAIT_SEC % 60))s) sebelum retry..."
+            sleep "$WAIT_SEC"
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+
+      - name: Cleanup credentials
         if: always()
-        run: |
-          colab --auth=adc stop --all || true
-          rm -f /tmp/adc.json /tmp/test_colab.py
+        run: rm -f /tmp/adc.json /tmp/test_colab.py
